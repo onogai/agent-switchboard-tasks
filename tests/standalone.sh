@@ -13,8 +13,15 @@ export SWITCHBOARD_POSTGRES_DB="sb_$(openssl rand -hex 16)"
 export SWITCHBOARD_POSTGRES_USER="$SWITCHBOARD_POSTGRES_DB"
 db="$SWITCHBOARD_POSTGRES_HOST"
 dc(){ docker compose -f compose.addon.yaml -f compose.ci.yaml "$@"; }
+wait_queue(){
+  for i in $(seq 1 120); do
+    if dc exec -T tasks node -e 'fetch("http://127.0.0.1:8776/health",{signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  echo "Queue did not recover within readiness deadline" >&2; return 1
+}
 network_created=0; db_created=0; fault_container=""
-cleanup(){ if [[ -n "$fault_container" ]]; then docker rm -fv "$fault_container" >/dev/null 2>&1 || true; fi; dc down -v >/dev/null 2>&1 || true; if [[ "$db_created" == 1 ]]; then docker rm -fv "$db" >/dev/null 2>&1 || true; fi; if [[ "$network_created" == 1 ]]; then docker network rm "$SWITCHBOARD_ADDONS_NETWORK" >/dev/null 2>&1 || true; fi; rm -rf -- "$SWITCHBOARD_ADDON_STATE"; }
+cleanup(){ local rc=$?; if [[ "$rc" != 0 ]]; then echo "Standalone failed, sanitized Tasks diagnostics:" >&2; dc logs --no-color --tail=50 tasks 2>/dev/null || true; if [[ -n "$fault_container" ]]; then docker logs --tail=30 "$fault_container" 2>/dev/null || true; fi; fi; if [[ -n "$fault_container" ]]; then docker rm -fv "$fault_container" >/dev/null 2>&1 || true; fi; dc down -v >/dev/null 2>&1 || true; if [[ "$db_created" == 1 ]]; then docker rm -fv "$db" >/dev/null 2>&1 || true; fi; if [[ "$network_created" == 1 ]]; then docker network rm "$SWITCHBOARD_ADDONS_NETWORK" >/dev/null 2>&1 || true; fi; rm -rf -- "$SWITCHBOARD_ADDON_STATE"; }
 trap cleanup EXIT
 umask 077
 mkdir -p "$SWITCHBOARD_ADDON_STATE"/{secrets,codexhome,artifacts}
@@ -60,6 +67,7 @@ dc up -d --no-deps tasks
 sleep 5
 if dc exec -T tasks node -e 'fetch("http://127.0.0.1:8776/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null; then echo 'Unexpected healthy startup without DB'; exit 1; fi
 docker start "$db" >/dev/null
+wait_queue
 dc up -d --wait --wait-timeout 180
 dc exec -T tasks node gate-smoke.mjs
 dc exec -T tasks node queue-control.mjs enable
@@ -105,6 +113,7 @@ dc exec -T tasks node availability-smoke.mjs down
 docker start "$db" >/dev/null
 dc exec -T tasks node availability-smoke.mjs recover
 dc restart tasks
+wait_queue
 dc up -d --wait --wait-timeout 180
 dc exec -T tasks node gate-smoke.mjs
 dc exec -T tasks node availability-smoke.mjs recover
