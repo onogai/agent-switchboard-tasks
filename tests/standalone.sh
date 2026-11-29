@@ -39,9 +39,23 @@ done
 # Match Core's network sameuser policy.
 docker exec -u postgres "$db" sh -ec 'printf "%s\n" "local all postgres trust" "host sameuser all 0.0.0.0/0 scram-sha-256" "host sameuser all ::/0 scram-sha-256" "host all all 0.0.0.0/0 reject" "host all all ::/0 reject" > "$PGDATA/pg_hba.conf"; pg_ctl reload -D "$PGDATA"' >/dev/null
 dc config --quiet
+dc build
+# Actual auth failure against the running restricted-role database. Keep both
+# credentials private and verify sanitized output.
+cp "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword" "$SWITCHBOARD_ADDON_STATE/valid-password"
+openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
+status=0
+timeout 30s docker compose -f compose.addon.yaml -f compose.ci.yaml run --rm -T --no-deps tasks node server.mjs > "$SWITCHBOARD_ADDON_STATE/auth-failure.log" 2>&1 || status=$?
+test "$status" -eq 1
+grep -q 'Tasks startup/runtime:' "$SWITCHBOARD_ADDON_STATE/auth-failure.log"
+if grep -Fq -f "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword" "$SWITCHBOARD_ADDON_STATE/auth-failure.log" || grep -Fq -f "$SWITCHBOARD_ADDON_STATE/valid-password" "$SWITCHBOARD_ADDON_STATE/auth-failure.log"; then
+  echo 'Credential disclosed in startup error'; exit 1
+fi
+cat "$SWITCHBOARD_ADDON_STATE/valid-password" > "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
+rm "$SWITCHBOARD_ADDON_STATE/valid-password" "$SWITCHBOARD_ADDON_STATE/auth-failure.log"
+echo 'PASS restricted-role authentication failure and sanitized startup'
 # Startup failure with the real DB stopped, then automatic recovery.
 docker stop "$db" >/dev/null
-dc build
 dc up -d --no-deps tasks
 sleep 5
 if dc exec -T tasks node -e 'fetch("http://127.0.0.1:8776/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null; then echo 'Unexpected healthy startup without DB'; exit 1; fi

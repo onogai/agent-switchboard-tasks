@@ -27,7 +27,7 @@ Current Tasks rules contain application-specific timing windows, merge_next, sta
 
 ## Testing
 
-See [verification and recovery](docs/shared-postgres-consumer-verification.md). Run only against disposable queues. Live results and dependency lockfile are still outstanding.
+See [verification and recovery](docs/shared-postgres-consumer-verification.md). Run only against disposable queues. Standalone PostgreSQL/pg-boss tests have passed, including historical schema migration; the npm lockfile is committed. Final clean-image CI and private Core E2E are release gates.
 
 ## Local executor
 
