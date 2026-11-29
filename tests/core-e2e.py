@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import stat
 import sys
 import tarfile
 import unittest
@@ -40,13 +41,34 @@ class TasksE2E(harness.RealPostgresRegistryTests):
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(self.fixture, filter="data")
         self.fixture_commit("Actual Tasks " + git(ROOT, "rev-parse", "HEAD"))
+        # Test-only trace exposes the static snapshot rejection reason without
+        # modifying the accepted Core sources or printing frame locals.
+        trace_dir=self.base/"snapshot-diagnostics"
+        trace_dir.mkdir(mode=0o700)
+        (trace_dir/"sitecustomize.py").write_text("""
+import sys
+from pathlib import Path
+def trace(frame,event,arg):
+    if event == "call":
+        return trace if Path(frame.f_code.co_filename).name == "addon_state_snapshot.py" else None
+    if event == "exception":
+        kind,error,_ = arg
+        if kind.__name__ == "StateSnapshotError":
+            print("Snapshot diagnostic: line", frame.f_lineno, str(error), file=sys.stderr, flush=True)
+    return trace
+sys.settrace(trace)
+""")
+        self.snapshot_trace_dir=trace_dir
 
     def cli(self, *args):
         # The parent harness intentionally suppresses all stderr on failure.
         # Capture local fixture diagnostics before its automatic teardown.
         print("Core CLI:", " ".join(args[:2]), flush=True)
+        env=self.env.copy()
+        if args[:2] in {("addon","update"),("addon","restore-state")}:
+            env["PYTHONPATH"]=str(self.snapshot_trace_dir)+os.pathsep+env.get("PYTHONPATH","")
         result = subprocess.run(("./switchboard", *args), cwd=self.checkout,
-                                env=self.env, text=True, stdout=subprocess.PIPE,
+                                env=env, text=True, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, timeout=900)
         if result.returncode:
             # Only synthetic test credentials exist in the fixture. Redact
@@ -191,7 +213,15 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             with self.assertRaises(AssertionError):
                 self.cli("addon","update",name,"--safe-state")
             fresh=set((root/".state-snapshots").iterdir())-previous
-            self.assertEqual(len(fresh),1)
+            if len(fresh)!=1:
+                # Only types and relative names from disposable fixture.
+                for parent, dirs, files in os.walk(root/"state",followlinks=False):
+                    for entry in sorted(dirs+files):
+                        item=Path(parent)/entry
+                        mode=item.lstat().st_mode
+                        kind="directory" if stat.S_ISDIR(mode) else "file" if stat.S_ISREG(mode) else "symlink" if stat.S_ISLNK(mode) else "special"
+                        print("State entry:",kind,item.relative_to(root/"state"),flush=True)
+            self.assertEqual(len(fresh),1,"Expected one completed snapshot before intentional candidate failure")
             snapshot=fresh.pop().name
             # The failure must leave the matching source and all owned services stopped.
             owned=self.docker("ps","-aq","--filter","label=com.docker.compose.project=switchboard-addon-"+name).splitlines()
