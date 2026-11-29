@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Run ONLY in the dedicated Lima test VM. Never against production Docker.
+set -euo pipefail
+umask 077
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CORE_PIN="2a259a5ddc53d831dd550622e0d3f8bd562541be"
+: "${TASKS_CORE_CHECKOUT:?Set TASKS_CORE_CHECKOUT to the clean accepted Core checkout}"
+: "${TASKS_EXPECTED_SHA:?Set TASKS_EXPECTED_SHA to the exact Tasks test commit}"
+: "${TASKS_LOG_DIR:?Set TASKS_LOG_DIR to a new directory outside both checkouts}"
+CORE="$(cd "$TASKS_CORE_CHECKOUT" && pwd)"
+[[ "${TASKS_DISPOSABLE_DOCKER:-}" == 1 ]] || { echo 'Explicit disposable opt-in required'; exit 2; }
+[[ "$(hostname -s)" == lima-switchboard-test ]] || { echo 'Refusing host other than lima-switchboard-test'; exit 2; }
+[[ "$(id -u)" != 0 && "$(id -g)" != 0 && "$(uname -m)" == aarch64 ]] || { echo 'Requires non-root ARM64 Linux'; exit 2; }
+for cmd in git docker python3 openssl timeout tee; do command -v "$cmd" >/dev/null || { echo "Missing prerequisite: $cmd"; exit 2; }; done
+python3 -c 'import sys; assert sys.version_info >= (3,12), "Python 3.12+ required"'
+endpoint="$(docker context inspect "$(docker context show)" --format '{{.Endpoints.docker.Host}}')"
+[[ "$endpoint" == unix://* && ( -z "${DOCKER_HOST:-}" || "$DOCKER_HOST" == "$endpoint" ) ]] || { echo 'Refusing remote Docker endpoint'; exit 2; }
+case "$(docker info --format '{{.Architecture}}')" in aarch64|arm64) ;; *) echo 'Docker daemon is not ARM64'; exit 2;; esac
+unset DOCKER_DEFAULT_PLATFORM
+[[ "$(git -C "$ROOT" rev-parse HEAD)" == "$TASKS_EXPECTED_SHA" && -z "$(git -C "$ROOT" status --porcelain)" ]] || { echo 'Tasks revision/cleanliness mismatch'; exit 2; }
+[[ "$(git -C "$CORE" rev-parse HEAD)" == "$CORE_PIN" && -z "$(git -C "$CORE" status --porcelain)" ]] || { echo 'Core revision/cleanliness mismatch'; exit 2; }
+[[ "$TASKS_LOG_DIR" == /* && ! -e "$TASKS_LOG_DIR" ]] || { echo 'Use a fresh absolute log directory outside both checkouts'; exit 2; }
+case "$TASKS_LOG_DIR/" in "$ROOT/"*|"$CORE/"*) echo 'Log directory must be outside checkouts'; exit 2;; esac
+mkdir -m 700 "$TASKS_LOG_DIR"
+LOG="$TASKS_LOG_DIR"
+export TASKS_CORE_CHECKOUT="$CORE" PYTHONDONTWRITEBYTECODE=1
+empty_daemon(){
+  local containers volumes networks
+  containers="$(docker ps -aq)" || return 1
+  volumes="$(docker volume ls -q)" || return 1
+  networks="$(docker network ls --format '{{.Name}}')" || return 1
+  [[ -z "$containers" && -z "$volumes" && "$networks" != *agent-switchboard_default* ]]
+}
+{
+  echo "Tasks SHA: $TASKS_EXPECTED_SHA"; echo "Core SHA: $CORE_PIN"
+  uname -m; python3 --version; docker version --format 'Docker {{.Server.Version}} {{.Server.Arch}}'; docker compose version
+  echo 'Initial Docker inventory (names only):'
+  docker ps -a --format '{{.Names}}'; docker volume ls -q; docker network ls --format '{{.Name}}'
+} | tee "$LOG/environment.log"
+empty_daemon || { echo 'Docker daemon is not empty; no cleanup or tests performed'; exit 2; }
+# Verify actual native base images before builds. Codex native installation is
+# also checked by the standalone suite; do not use QEMU/amd64 override.
+for image in node:22.16.0-bookworm-slim postgres:17.12-bookworm; do
+  docker pull --platform linux/arm64 "$image" >> "$LOG/environment.log" 2>&1
+  arch="$(docker image inspect "$image" --format '{{.Os}}/{{.Architecture}}')"
+  echo "$image $arch" | tee -a "$LOG/environment.log"
+  [[ "$arch" == linux/arm64 ]] || exit 2
+done
+fail=0
+stage(){
+  local name="$1"; shift
+  echo "=== $name ==="
+  set +e
+  "$@" 2>&1 | tee "$LOG/$name.log"
+  local status=("${PIPESTATUS[@]}")
+  set -e
+  local rc="${status[0]}"
+  if [[ "${status[1]}" != 0 ]]; then rc=1; fi
+  printf '%s exit=%s\n' "$name" "$rc" | tee -a "$LOG/results.log"
+  if [[ "$rc" != 0 ]]; then fail=1; fi
+}
+unit(){
+  git -C "$ROOT" archive HEAD | docker run --rm -i --platform linux/arm64 \
+    --user "$(id -u):$(id -g)" -e HOME=/tmp node:22.16.0-bookworm-slim \
+    sh -ec 'mkdir /tmp/tasks; cd /tmp/tasks; tar xf -; npm ci --omit=dev --no-audit --no-fund; npm run check; npm test'
+}
+cd "$ROOT"
+stage unit unit
+if ! grep -Eq '^# pass ([5-9]|[1-9][0-9]+)$' "$LOG/unit.log" || ! grep -q '^# skipped 0$' "$LOG/unit.log"; then
+  echo 'unit mandatory test count/skip check failed' | tee -a "$LOG/results.log"; fail=1
+fi
+stage standalone bash "$ROOT/tests/standalone.sh"
+for expected in 'PASS restricted-role authentication failure' 'PASS standalone startup' 'PASS real lost claim_job acknowledgement' 'PASS real lost complete_job acknowledgement' 'PASS real lost fail_job acknowledgement' 'PASS real pg-boss 12.0.0 -> 12.40.0 schema 26 -> 48' 'PASS cross-database denial'; do
+  if ! grep -Fq "$expected" "$LOG/standalone.log"; then echo "Missing mandatory evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
+done
+if empty_daemon; then
+  stage core-e2e python3 -B "$ROOT/tests/core-e2e.py"
+else
+  echo 'core-e2e BLOCKED: standalone left Docker resources; no global cleanup performed' | tee -a "$LOG/results.log"; fail=1
+fi
+if ! empty_daemon; then
+  echo 'Cleanup incomplete: inspect only recorded test resources; no prune performed' | tee -a "$LOG/results.log"; fail=1
+fi
+{
+  echo 'Final Docker inventory (names only):'
+  docker ps -a --format '{{.Names}}'; docker volume ls -q; docker network ls --format '{{.Name}}'
+} | tee -a "$LOG/environment.log"
+printf 'SUITE_EXIT=%s\n' "$fail" | tee -a "$LOG/results.log"
+echo "Private logs: $LOG"
+exit "$fail"

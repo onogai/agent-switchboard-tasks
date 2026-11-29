@@ -41,6 +41,11 @@ class TasksE2E(harness.RealPostgresRegistryTests):
             tar.extractall(self.fixture, filter="data")
         self.fixture_commit("Actual Tasks " + git(ROOT, "rev-parse", "HEAD"))
 
+    def cli(self, *args):
+        # Do not print raw command output: installer output may contain secrets.
+        print("Core CLI:", " ".join(args[:2]), flush=True)
+        return super().cli(*args)
+
     def identity(self, name):
         # Keep raw generated credentials out of unittest assertion diffs.
         allocation, cluster, system, oid, password = super().identity(name)
@@ -141,10 +146,13 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.svc(name,"tasksrunner","touch","/tmp/switchboard-tasks-runner-enabled","/codex/enable-executor")
             # Real production runner has no Codex login; confirm no work ran.
             self.assertEqual(self.svc(name,"tasksrunner","sh","-c","find /artifacts -name metadata.json | wc -l"),"0")
-            # Deliberately fail a candidate before it accepts work. Core must
+            # Deliberately remove an active MCP tool from a candidate. Core must
             # preserve the matching pre-update snapshot and stop writers.
             app=self.fixture/"server.mjs"
-            app.write_text("process.exit(1);\n"+app.read_text())
+            original=app.read_text()
+            candidate=original.replace("tool('get_job',","tool('get_job_removed_fixture',",1)
+            self.assertNotEqual(candidate,original)
+            app.write_text(candidate)
             self.fixture_commit("Intentional failed candidate for restore")
             root=self.checkout/"addons"/name
             previous=set((root/".state-snapshots").iterdir())
@@ -158,6 +166,17 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.assertEqual(len(owned),3)
             self.assertEqual(self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+name),"")
             self.cli("addon","recover-update",name,"--prepare-only")
+            # A corrupt snapshot is rejected without starting any service.
+            # Restore original metadata bytes before the actual restore.
+            meta=root/".state-snapshots"/snapshot/"snapshot.json"
+            original_meta=meta.read_bytes()
+            try:
+                meta.write_bytes(b"{}")
+                with self.assertRaises(AssertionError):
+                    self.cli("addon","restore-state",name,snapshot,"--yes")
+                self.assertEqual(self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+name),"")
+            finally:
+                meta.write_bytes(original_meta)
             self.cli("addon","restore-state",name,snapshot,"--yes","--dry-run")
             self.cli("addon","restore-state",name,snapshot,"--yes")
             # Repeat the external claim to prove the restored gate is not transient.
