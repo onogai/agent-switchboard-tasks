@@ -60,6 +60,29 @@ dc exec -T tasksexecutor node runner-gate-smoke.mjs
 dc exec -T tasksrunner touch /tmp/switchboard-tasks-runner-enabled
 dc exec -T tasks node executor-smoke.mjs
 dc exec -T tasksrunner sh -c 'test "$(find /artifacts -name metadata.json | wc -l)" -eq 4'
+# Real DB outage while Codex is running. Wait for proof the child started.
+job="$(dc exec -T tasks node outage-job-smoke.mjs seed)"
+[[ "$job" =~ ^[0-9a-f-]{36}$ ]]
+for i in $(seq 1 30); do
+  if grep -q thread.started "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/events.jsonl" 2>/dev/null; then break; fi
+  sleep 1
+done
+grep -q thread.started "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/events.jsonl"
+docker stop -t 0 "$db" >/dev/null
+for i in $(seq 1 25); do
+  if [[ -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json" ]]; then break; fi
+  sleep 1
+done
+# Runner connection abort must cancel the synthetic process, not report clean success.
+node -e 'const m=require(process.argv[1]);if(m.status!=="failed"||!m.summary.includes("Cancelled"))process.exit(1)' "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
+dc exec -T tasksrunner node auth.mjs disable
+docker start "$db" >/dev/null
+for i in $(seq 1 60); do
+  if dc exec -T tasks node -e 'fetch("http://127.0.0.1:8776/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null; then break; fi
+  sleep 1
+done
+dc exec -T tasks node outage-job-smoke.mjs recover "$job"
+test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
 dc exec -T tasksrunner node auth.mjs disable
 dc exec -T tasks node queue-control.mjs disable
 dc exec -T tasks node availability-smoke.mjs seed
@@ -72,3 +95,29 @@ dc up -d --wait --wait-timeout 180
 dc exec -T tasks node gate-smoke.mjs
 dc exec -T tasks node availability-smoke.mjs recover
 echo 'PASS standalone startup, queue, executor, gate, idle outage and restart checks'
+
+# Actual historical package, separate restricted DB and credential. The
+# historical source version is a candidate; fail rather than fake a schema
+# advancement if it is unavailable or unsupported by 12.40.0.
+dc down
+old_db="$SWITCHBOARD_POSTGRES_DB"
+export SWITCHBOARD_POSTGRES_DB="sb_$(openssl rand -hex 16)"
+export SWITCHBOARD_POSTGRES_USER="$SWITCHBOARD_POSTGRES_DB"
+openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
+{
+  printf "CREATE ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 20 PASSWORD '" "$SWITCHBOARD_POSTGRES_USER"
+  tr -d '\n' < "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
+  printf "';\nCREATE DATABASE %s OWNER %s;\nREVOKE CONNECT,TEMP ON DATABASE %s FROM PUBLIC;\n" "$SWITCHBOARD_POSTGRES_DB" "$SWITCHBOARD_POSTGRES_USER" "$SWITCHBOARD_POSTGRES_DB"
+} | docker exec -i -u postgres "$db" psql -Xq -v ON_ERROR_STOP=1 -U postgres >/dev/null 2>&1
+# The local fixture admin is only used to observe version and test isolation.
+version(){ docker exec -u postgres "$db" psql -XAt -U postgres -d "$SWITCHBOARD_POSTGRES_DB" -c 'SELECT version FROM pgboss.version'; }
+id="$(dc run --rm -T --no-deps tasks sh -ec 'npm install --prefix /tmp/historical --no-audit --no-fund pg-boss@12.0.0 >&2; node tests/schema-upgrade.mjs seed')"
+[[ "$id" =~ ^[0-9a-f-]{36}$ ]]
+before="$(version)"
+dc run --rm -T --no-deps tasks node tests/schema-upgrade.mjs upgrade "$id"
+after="$(version)"
+[[ "$before" =~ ^[0-9]+$ && "$after" =~ ^[0-9]+$ && "$after" -gt "$before" ]]
+echo "PASS real pg-boss 12.0.0 -> 12.40.0 schema $before -> $after"
+# Use the application role and credentials to prove cross-database denial.
+dc run --rm -T --no-deps -e "CROSS_DB=$old_db" tasks node --input-type=module -e 'import {createRequire} from "node:module"; import {databaseConfig} from "./db-config.mjs"; import assert from "node:assert/strict"; const req=createRequire(import.meta.resolve("pg-boss")); const {Client}=req("pg"); const c=new Client({...databaseConfig(),database:process.env.CROSS_DB}); await assert.rejects(()=>c.connect(),e=>e.code==="28000"||e.code==="42501"); await c.end();'
+echo 'PASS cross-database denial'

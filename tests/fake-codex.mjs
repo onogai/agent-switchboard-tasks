@@ -9,5 +9,6 @@ const session='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const resume=a.indexOf('resume');
 if(prompt.includes('second invocation')&&(resume<0||a[resume+1]!==session))process.exit(3);
 console.log(JSON.stringify({type:'thread.started',thread_id:session}));
+if(prompt.includes('hold during DB outage'))await new Promise(resolve=>setTimeout(resolve,60000));
 console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:10,cached_input_tokens:5,output_tokens:2}}));
 writeFileSync(out,JSON.stringify({status:'succeeded',summary:'synthetic success'}));
