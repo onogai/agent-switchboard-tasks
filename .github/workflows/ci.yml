@@ -35,17 +35,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22.16.0'
-      - name: Generate candidate lock if missing (not acceptance)
-        if: hashFiles('package-lock.json') == ''
-        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-      - name: Export generated public npm lockfile for handoff
-        if: hashFiles('package-lock.json') != ''
-        run: |
-          node -e 'const b=require("fs").readFileSync("package-lock.json").toString("base64");for(let i=0;i<b.length;i+=1024)console.log("LOCKFILE_CHUNK:"+b.slice(i,i+1024))'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: package-lock-candidate
-          path: package-lock.json
       - name: Require committed lock and clean install
         run: |
           git ls-files --error-unmatch package-lock.json

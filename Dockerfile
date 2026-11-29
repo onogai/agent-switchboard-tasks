@@ -1,7 +1,7 @@
 FROM node:22.16.0-bookworm-slim
 WORKDIR /app
-COPY package.json ./
-RUN npm install --omit=dev --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
 COPY server.mjs smoke.mjs executor.mjs executor-smoke.mjs db-config.mjs runtime-gate.mjs queue-control.mjs gate-smoke.mjs availability-smoke.mjs runner-gate-smoke.mjs outage-job-smoke.mjs ./
 COPY tests/schema-upgrade.mjs ./tests/schema-upgrade.mjs
 USER 10001:10001
