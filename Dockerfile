@@ -3,7 +3,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY server.mjs smoke.mjs executor.mjs executor-smoke.mjs db-config.mjs runtime-gate.mjs queue-control.mjs gate-smoke.mjs availability-smoke.mjs runner-gate-smoke.mjs outage-job-smoke.mjs ./
-COPY tests/schema-upgrade.mjs ./tests/schema-upgrade.mjs
+COPY tests/schema-upgrade.mjs tests/ack-proxy.mjs tests/ack-smoke.mjs ./tests/
 USER 10001:10001
 EXPOSE 8776
 CMD ["node","server.mjs"]

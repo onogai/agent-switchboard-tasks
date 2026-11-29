@@ -13,8 +13,8 @@ export SWITCHBOARD_POSTGRES_DB="sb_$(openssl rand -hex 16)"
 export SWITCHBOARD_POSTGRES_USER="$SWITCHBOARD_POSTGRES_DB"
 db="$SWITCHBOARD_POSTGRES_HOST"
 dc(){ docker compose -f compose.addon.yaml -f compose.ci.yaml "$@"; }
-network_created=0; db_created=0
-cleanup(){ dc down -v >/dev/null 2>&1 || true; if [[ "$db_created" == 1 ]]; then docker rm -fv "$db" >/dev/null 2>&1 || true; fi; if [[ "$network_created" == 1 ]]; then docker network rm "$SWITCHBOARD_ADDONS_NETWORK" >/dev/null 2>&1 || true; fi; rm -rf -- "$SWITCHBOARD_ADDON_STATE"; }
+network_created=0; db_created=0; fault_container=""
+cleanup(){ if [[ -n "$fault_container" ]]; then docker rm -fv "$fault_container" >/dev/null 2>&1 || true; fi; dc down -v >/dev/null 2>&1 || true; if [[ "$db_created" == 1 ]]; then docker rm -fv "$db" >/dev/null 2>&1 || true; fi; if [[ "$network_created" == 1 ]]; then docker network rm "$SWITCHBOARD_ADDONS_NETWORK" >/dev/null 2>&1 || true; fi; rm -rf -- "$SWITCHBOARD_ADDON_STATE"; }
 trap cleanup EXIT
 umask 077
 mkdir -p "$SWITCHBOARD_ADDON_STATE"/{secrets,codexhome,artifacts}
@@ -88,7 +88,7 @@ for i in $(seq 1 25); do
   sleep 1
 done
 # Runner connection abort must cancel the synthetic process, not report clean success.
-node -e 'const m=require(process.argv[1]);if(m.status!=="failed"||!m.summary.includes("Cancelled"))process.exit(1)' "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
+python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["status"]=="failed" and "Cancelled" in m["summary"]' "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
 dc exec -T tasksrunner node auth.mjs disable
 docker start "$db" >/dev/null
 for i in $(seq 1 60); do
@@ -109,6 +109,44 @@ dc up -d --wait --wait-timeout 180
 dc exec -T tasks node gate-smoke.mjs
 dc exec -T tasks node availability-smoke.mjs recover
 echo 'PASS standalone startup, queue, executor, gate, idle outage and restart checks'
+
+# Deterministic lost acknowledgements after real queue commits. A proxy is
+# test-only, loopback-bound within an isolated one-off Executor container.
+# The production MCP server/runner/Executor code is unchanged.
+dc stop tasksexecutor
+dc exec -T tasks node queue-control.mjs enable
+dc exec -T tasksrunner touch /tmp/switchboard-tasks-runner-enabled
+ack(){ dc exec -T tasks node /app/tests/ack-smoke.mjs "$@"; }
+for tool in claim_job complete_job fail_job; do
+  job="$(ack seed "$tool")"
+  [[ "$job" =~ ^[0-9a-f-]{36}$ ]]
+  fault_container="$COMPOSE_PROJECT_NAME-fault-$tool"
+  dc run -d --no-deps --name "$fault_container" -e "TEST_DROP_TOOL=$tool" tasksexecutor node /app/tests/ack-proxy.mjs >/dev/null
+  for i in $(seq 1 40); do
+    if docker exec "$fault_container" test -f /tmp/dropped-ack 2>/dev/null && docker logs "$fault_container" 2>&1 | grep -q 'Executor paused: outcome uncertain'; then break; fi
+    sleep 1
+  done
+  docker exec "$fault_container" test -f /tmp/dropped-ack
+  docker logs "$fault_container" 2>&1 | grep 'Executor paused: outcome uncertain'
+  ack check "$tool" "$job"
+  if [[ "$tool" == claim_job ]]; then
+    test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job"
+  else
+    test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
+    test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
+  fi
+  sentinel="$(ack seed sentinel)"
+  sleep 5
+  ack check sentinel "$sentinel"
+  test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
+  docker rm -fv "$fault_container" >/dev/null
+  fault_container=""
+  if [[ "$tool" == claim_job ]]; then ack finish "$tool" "$job"; fi
+  ack finish sentinel "$sentinel"
+  echo "PASS real lost $tool acknowledgement: no runtime replay or subsequent claim"
+done
+dc exec -T tasksrunner node auth.mjs disable
+dc exec -T tasks node queue-control.mjs disable
 
 # Actual historical package, separate restricted DB and credential. The
 # historical source version is a candidate; fail rather than fake a schema

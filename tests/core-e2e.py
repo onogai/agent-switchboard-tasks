@@ -157,6 +157,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             owned=self.docker("ps","-aq","--filter","label=com.docker.compose.project=switchboard-addon-"+name).splitlines()
             self.assertEqual(len(owned),3)
             self.assertEqual(self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+name),"")
+            self.cli("addon","recover-update",name,"--prepare-only")
             self.cli("addon","restore-state",name,snapshot,"--yes","--dry-run")
             self.cli("addon","restore-state",name,snapshot,"--yes")
             # Repeat the external claim to prove the restored gate is not transient.

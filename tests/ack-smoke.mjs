@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+const c=new Client({name:'ack-smoke',version:'1'});
+await c.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:8776/mcp'),{requestInit:{headers:{Authorization:'Bearer '+readFileSync(process.env.MCP_TOKEN_FILE,'utf8').trim()}}}));
+async function call(name,args={}){const r=await c.callTool({name,arguments:args},undefined,{timeout:12000});assert(!r.isError);return JSON.parse(r.content[0].text);}
+try{
+  const [action,tool,id]=process.argv.slice(2);
+  if(action==='seed'){
+    const data=tool==='fail_job'?{instructions:''}:{instructions:'synthetic executor test ack loss'};
+    const job=await call('create_job',{data,retry_limit:0,heartbeat_seconds:60,expire_in_seconds:180});
+    console.log(job.id);
+  }else if(action==='check'){
+    const job=(await call('get_job',{id})).job;
+    assert.equal(job.state,{claim_job:'active',complete_job:'completed',fail_job:'failed',sentinel:'created'}[tool]);
+    assert.equal(job.retryCount,0);
+  }else if(action==='finish'){
+    if(tool==='sentinel'){
+      const {job}=await call('claim_job');assert.equal(job.id,id);
+    }
+    await call('complete_job',{id,retry_count:0,result:{reconciled:true}});
+  }else throw Error('Invalid mode');
+}finally{await c.close();}
