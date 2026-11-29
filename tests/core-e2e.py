@@ -1,0 +1,156 @@
+"""Real installer E2E. Requires a local authorized Core checkout and an empty
+disposable non-root Docker daemon. Reuse the pinned Core's real deployment
+harness, not its MCP fixture; install this exact Tasks checkout via real CLI.
+"""
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import unittest
+
+PIN = "11eee16230cc5d50a544f7607100514acc78e401"
+ROOT = Path(__file__).resolve().parents[1]
+CORE = Path(os.environ["TASKS_CORE_CHECKOUT"]).resolve()
+if os.environ.get("TASKS_DISPOSABLE_DOCKER") != "1" or os.getuid() == 0:
+    raise SystemExit("Requires an explicitly authorized disposable non-root Docker daemon")
+def git(root, *args):
+    return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+if git(CORE, "rev-parse", "HEAD") != PIN or git(CORE, "status", "--porcelain"):
+    raise SystemExit("Core must be a clean checkout at the pinned SHA")
+if git(ROOT, "status", "--porcelain"):
+    raise SystemExit("Tasks checkout must be clean")
+print("Core:", PIN, "Tasks:", git(ROOT, "rev-parse", "HEAD"), flush=True)
+os.environ["SWITCHBOARD_TEST_POSTGRES_DOCKER"] = "1"
+sys.path.insert(0, str(CORE))
+sys.path.insert(0, str(CORE / "tests"))
+import test_postgres_registry_docker as harness
+
+class TasksE2E(harness.RealPostgresRegistryTests):
+    def setUp(self):
+        super().setUp()
+        # The harness created a local Git fixture with an HTTPS clone rewrite.
+        # Replace its committed files with the actual Tasks revision, not a stub.
+        self.run_command("git", "-C", str(self.fixture), "rm", "-r", ".")
+        archive = subprocess.check_output(["git", "-C", str(ROOT), "archive", "HEAD"])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(self.fixture, filter="data")
+        self.fixture_commit("Actual Tasks " + git(ROOT, "rev-parse", "HEAD"))
+
+    def svc(self, name, service, *args):
+        ids = self.docker("ps", "-q", "--filter", "label=com.docker.compose.project=switchboard-addon-" + name,
+                          "--filter", "label=com.docker.compose.service=" + service).splitlines()
+        self.assertEqual(len(ids), 1)
+        return self.docker("exec", ids[0], *args)
+
+    def raw(self, target, record, args=None, profile="interactive"):
+        return self.registry(target, """
+import asyncio,json,sys
+from gateway.registry import Registry, RegistryAccessDenied
+async def run():
+    try: r=await Registry().call(sys.argv[1],sys.argv[2],json.loads(sys.argv[3]))
+    except RegistryAccessDenied: return {'denied':True}
+    return {'denied':False,'error':r.is_error,'text':[x.text for x in r.content if hasattr(x,'text')]}
+print('RESULT='+json.dumps(asyncio.run(run())))
+""", record["id"], profile, json.dumps(args or {}))
+
+    def call(self,target,record,args=None):
+        result=self.raw(target,record,args)
+        self.assertFalse(result["denied"]);self.assertFalse(result["error"])
+        return json.loads(result["text"][0])
+
+    def install_tasks(self,target,name):
+        self.cli("addon",harness.FIXTURE_URL,"--target",target,"--name",name)
+        records={t["upstream_name"]:t for t in self.tools(target,name)}
+        self.assertEqual(set(records),{"create_job","upsert_task","get_task","delete_task","list_tasks","preview_task","claim_job","heartbeat_job","complete_job","fail_job","get_job"})
+        for record in records.values():
+            self.assertEqual(record["status"],"review")
+            self.assertEqual(record["grants"],[])
+            self.assertTrue(self.raw(target,record)["denied"])
+            self.assertTrue(self.approve(target,record["id"]))
+        self.assertTrue(self.raw(target,records["claim_job"])["error"])
+        self.assertTrue(self.raw(target,records["list_tasks"],profile="unattended")["denied"])
+        return records
+
+    def test_real_registry_install_grant_call_update_both_deployments(self):
+        self.boot_portable()
+        self.boot_production()
+        records_by_target={}
+        for target,name in self.targets:
+            records=self.install_tasks(target,name)
+            self.svc(name,"tasks","node","queue-control.mjs","enable")
+            marker="private-fixture-"+target
+            self.call(target,records["upsert_task"],{"key":marker,"cron":"0 0 1 1 *","data":{"marker":marker}})
+            job=self.call(target,records["create_job"],{"data":{"marker":marker}})["id"]
+            claim=self.call(target,records["claim_job"])["job"]
+            self.assertEqual(claim["id"],job)
+            self.call(target,records["complete_job"],{"id":job,"retry_count":claim["retry_count"]})
+            ident=self.identity(name)
+            self.cli("addon","restart",name)
+            self.assertTrue(self.raw(target,records["claim_job"])["error"])
+            self.assertEqual(self.call(target,records["get_task"],{"key":marker})["task"]["key"],marker)
+            self.assertEqual(ident,self.identity(name))
+            records_by_target[target]=(name,records,ident,marker)
+        self.assertNotEqual(records_by_target["portable"][2][0],records_by_target["production"][2][0])
+        # Second instance on the same shared network; no cross-instance alias routing.
+        target="portable"
+        peer="pgfixturepeer"
+        try:
+            peer_records=self.install_tasks(target,peer)
+            name,records,ident,marker=records_by_target[target]
+            self.assertNotEqual(self.identity(peer)[0],ident[0])
+            self.assertNotEqual(self.identity(peer)[-1],ident[-1])
+            self.assertIsNone(self.call(target,peer_records["get_task"],{"key":marker})["task"])
+            self.assertEqual(self.call(target,records["get_task"],{"key":marker})["task"]["key"],marker)
+            self.svc(peer,"tasks","node","--input-type=module","-e",
+                     'import {createRequire} from "node:module"; import {databaseConfig} from "./db-config.mjs"; import assert from "node:assert/strict"; const {Client}=createRequire(import.meta.resolve("pg-boss"))("pg"); const c=new Client({...databaseConfig(),database:process.argv[1]}); await assert.rejects(()=>c.connect()); await c.end();',
+                     ident[0]["database"])
+            # Update the actual package without changing tool identities.
+            readme=self.fixture/"README.md"
+            readme.write_text(readme.read_text()+"\nDisposable update fixture.\n")
+            self.fixture_commit("Compatible documentation update")
+            self.cli("addon","update",name,"--safe-state")
+            self.assertEqual(self.identity(name),ident)
+            after={t["upstream_name"]:t for t in self.tools(target,name)}
+            for upstream,record in records.items():
+                self.assertEqual(after[upstream]["id"],record["id"])
+                self.assertEqual(after[upstream]["public_name"],record["public_name"])
+                self.assertEqual(after[upstream]["grants"],["interactive"])
+            # Snapshot with enabled runtime, a claimed job and a queued job.
+            # No model execution, no external workers or real credentials.
+            self.svc(name,"tasks","node","queue-control.mjs","enable")
+            self.svc(name,"tasksrunner","touch","/tmp/switchboard-tasks-runner-enabled","/codex/enable-executor")
+            active=self.call(target,records["create_job"],{"data":{"marker":"active"},"expire_in_seconds":3600})["id"]
+            self.assertEqual(self.call(target,records["claim_job"])["job"]["id"],active)
+            queued=self.call(target,records["create_job"],{"data":{"marker":"queued"}})["id"]
+            # Deliberately fail a candidate before it accepts work. Core must
+            # preserve the matching pre-update snapshot and stop writers.
+            app=self.fixture/"server.mjs"
+            app.write_text("process.exit(1);\n"+app.read_text())
+            self.fixture_commit("Intentional failed candidate for restore")
+            root=self.checkout/"addons"/name
+            previous=set((root/".state-snapshots").iterdir())
+            with self.assertRaises(AssertionError):
+                self.cli("addon","update",name,"--safe-state")
+            fresh=set((root/".state-snapshots").iterdir())-previous
+            self.assertEqual(len(fresh),1)
+            snapshot=fresh.pop().name
+            self.cli("addon","restore-state",name,snapshot,"--yes")
+            self.assertTrue(self.raw(target,records["claim_job"])["error"])
+            self.assertTrue(self.raw(target,records["complete_job"],{"id":active,"retry_count":0})["error"])
+            self.svc(name,"tasksexecutor","node","runner-gate-smoke.mjs")
+            self.assertEqual(self.call(target,records["get_job"],{"id":queued})["job"]["state"],"created")
+            self.assertIsNotNone(self.call(target,records["get_job"],{"id":active})["job"])
+            # Explicit approval resumes claims, but never runs a model.
+            self.svc(name,"tasks","node","queue-control.mjs","enable")
+            self.assertEqual(self.call(target,records["claim_job"])["job"]["id"],queued)
+            self.svc(name,"tasks","node","queue-control.mjs","disable")
+        finally:
+            root=self.checkout/"addons"/peer
+            if (root/"installation.json").is_file():
+                self.cli("addon","uninstall",peer,"--yes","--purge-data","--confirm-purge",peer)
+
+if __name__=="__main__":
+    unittest.main()
