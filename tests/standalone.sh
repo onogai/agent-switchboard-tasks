@@ -13,10 +13,12 @@ export SWITCHBOARD_POSTGRES_HOST="$COMPOSE_PROJECT_NAME-db" SWITCHBOARD_POSTGRES
 export SWITCHBOARD_POSTGRES_DB="sb_$(openssl rand -hex 16)"
 export SWITCHBOARD_POSTGRES_USER="$SWITCHBOARD_POSTGRES_DB"
 db="$SWITCHBOARD_POSTGRES_HOST"
-dc(){ timeout -k 10s 600s docker compose -f compose.addon.yaml -f compose.ci.yaml "$@"; }
+dc(){ timeout --foreground -k 10s 600s docker compose -f compose.addon.yaml -f compose.ci.yaml "$@" </dev/null; }
 wait_queue(){
   for i in $(seq 1 120); do
-    if dc exec -T tasks node -e 'fetch("http://127.0.0.1:8776/health",{signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' >/dev/null 2>&1; then return 0; fi
+    local id
+    id="$(dc ps -q tasks)"
+    if [[ -n "$id" ]] && timeout --foreground -k 2s 8s docker exec "$id" node -e 'fetch("http://127.0.0.1:8776/health",{signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' </dev/null >/dev/null 2>&1; then return 0; fi
     sleep 1
   done
   echo "Queue did not recover within readiness deadline" >&2; return 1
@@ -62,8 +64,8 @@ openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
 # Detached run + Docker wait avoids a stuck Compose attach process on failure.
 fault_container="$COMPOSE_PROJECT_NAME-auth-probe"
 echo 'Checking wrong-password startup (bounded)'
-timeout -k 5s 30s docker compose -f compose.addon.yaml -f compose.ci.yaml run -d --no-deps --name "$fault_container" tasks node server.mjs >/dev/null
-status="$(timeout -k 5s 30s docker wait "$fault_container")"
+timeout --foreground -k 5s 30s docker compose -f compose.addon.yaml -f compose.ci.yaml run -d --no-deps --name "$fault_container" tasks node server.mjs </dev/null >/dev/null
+status="$(timeout --foreground -k 5s 30s docker wait "$fault_container" </dev/null)"
 docker logs "$fault_container" > "$SWITCHBOARD_ADDON_STATE/auth-failure.log" 2>&1
 if grep -Fq -f "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword" "$SWITCHBOARD_ADDON_STATE/auth-failure.log" || grep -Fq -f "$SWITCHBOARD_ADDON_STATE/valid-password" "$SWITCHBOARD_ADDON_STATE/auth-failure.log"; then
   echo 'Credential disclosed in startup error'; exit 1
@@ -80,12 +82,27 @@ cat "$SWITCHBOARD_ADDON_STATE/valid-password" > "$SWITCHBOARD_ADDON_STATE/secret
 rm "$SWITCHBOARD_ADDON_STATE/valid-password" "$SWITCHBOARD_ADDON_STATE/auth-failure.log"
 echo 'PASS restricted-role authentication failure and sanitized startup'
 # Startup failure with the real DB stopped, then automatic recovery.
+echo 'Checking startup failure with PostgreSQL stopped'
 docker stop "$db" >/dev/null
 dc up -d --no-deps tasks
-sleep 5
-if dc exec -T tasks node -e 'fetch("http://127.0.0.1:8776/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null; then echo 'Unexpected healthy startup without DB'; exit 1; fi
+queue_id="$(dc ps -aq tasks)"
+[[ -n "$queue_id" ]]
+# Observe an actual nonzero application exit, rather than trying to exec
+# into a restart-loop container (Compose may block or touch terminal stdin).
+for i in $(seq 1 30); do
+  if [[ "$(docker inspect -f '{{.State.ExitCode}}' "$queue_id")" == 1 && "$(docker inspect -f '{{.RestartCount}}' "$queue_id")" -gt 0 ]]; then break; fi
+  sleep 1
+done
+[[ "$(docker inspect -f '{{.RestartCount}}' "$queue_id")" -gt 0 ]]
+[[ "$(docker inspect -f '{{.State.ExitCode}}' "$queue_id")" == 1 ]]
+[[ "$(docker inspect -f '{{.State.Health.Status}}' "$queue_id")" != healthy ]]
+echo 'PASS startup failure with PostgreSQL stopped'
+echo 'Restarting PostgreSQL and waiting for queue recovery'
 docker start "$db" >/dev/null
+# Reset restart backoff only after DB is available; no gate is enabled.
+dc restart tasks
 wait_queue
+echo 'PASS queue recovery after startup outage'
 dc up -d --wait --wait-timeout 180
 dc exec -T tasks node gate-smoke.mjs
 dc exec -T tasks node queue-control.mjs enable
