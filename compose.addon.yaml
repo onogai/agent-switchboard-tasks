@@ -47,4 +47,74 @@ services:
     user: "${HOST_UID:?}:${HOST_GID:?}"
     restart: unless-stopped
     depends_on:
-    
+      tasks:
+        condition: service_healthy
+      tasksrunner:
+        condition: service_started
+    environment:
+      HOME: /tmp
+      MCP_URL: "http://addon-${SWITCHBOARD_ADDON_INSTANCE}:8776/mcp"
+      MCP_TOKEN_FILE: /run/secrets/mcptoken
+      RUNNER_URL: "http://addon-${SWITCHBOARD_ADDON_INSTANCE}-tasksrunner:8777"
+      RUNNER_TOKEN_FILE: /run/secrets/runnertoken
+    volumes:
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/mcptoken"
+        target: /run/secrets/mcptoken
+        read_only: true
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/runnertoken"
+        target: /run/secrets/runnertoken
+        read_only: true
+    networks:
+      addons:
+        aliases: ["addon-${SWITCHBOARD_ADDON_INSTANCE}-tasksexecutor"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}
+  tasksrunner:
+    build:
+      context: .
+      dockerfile: Dockerfile.runner
+    init: true
+    user: "${HOST_UID:?}:${HOST_GID:?}"
+    restart: unless-stopped
+    environment:
+      HOME: /tmp
+      CODEX_HOME: /codex
+      ARTIFACTS_DIR: /artifacts
+      RUNNER_TOKEN_FILE: /run/secrets/runnertoken
+    volumes:
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/codexhome"
+        target: /codex
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/artifacts"
+        target: /artifacts
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/runnertoken"
+        target: /run/secrets/runnertoken
+        read_only: true
+    networks:
+      addons:
+        aliases: ["addon-${SWITCHBOARD_ADDON_INSTANCE}-tasksrunner"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8777/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+networks:
+  addons:
+    external: true
+    name: "${SWITCHBOARD_ADDONS_NETWORK:?}"
