@@ -14,7 +14,7 @@ export SWITCHBOARD_POSTGRES_USER="$SWITCHBOARD_POSTGRES_DB"
 db="$SWITCHBOARD_POSTGRES_HOST"
 dc(){ docker compose -f compose.addon.yaml -f compose.ci.yaml "$@"; }
 network_created=0; db_created=0
-cleanup(){ dc down >/dev/null 2>&1 || true; if [[ "$db_created" == 1 ]]; then docker rm -f "$db" >/dev/null 2>&1 || true; fi; if [[ "$network_created" == 1 ]]; then docker network rm "$SWITCHBOARD_ADDONS_NETWORK" >/dev/null 2>&1 || true; fi; rm -rf -- "$SWITCHBOARD_ADDON_STATE"; }
+cleanup(){ dc down -v >/dev/null 2>&1 || true; if [[ "$db_created" == 1 ]]; then docker rm -fv "$db" >/dev/null 2>&1 || true; fi; if [[ "$network_created" == 1 ]]; then docker network rm "$SWITCHBOARD_ADDONS_NETWORK" >/dev/null 2>&1 || true; fi; rm -rf -- "$SWITCHBOARD_ADDON_STATE"; }
 trap cleanup EXIT
 umask 077
 mkdir -p "$SWITCHBOARD_ADDON_STATE"/{secrets,codexhome,artifacts}
@@ -113,7 +113,7 @@ echo 'PASS standalone startup, queue, executor, gate, idle outage and restart ch
 # Actual historical package, separate restricted DB and credential. The
 # historical source version is a candidate; fail rather than fake a schema
 # advancement if it is unavailable or unsupported by 12.40.0.
-dc down
+dc down -v
 old_db="$SWITCHBOARD_POSTGRES_DB"
 export SWITCHBOARD_POSTGRES_DB="sb_$(openssl rand -hex 16)"
 export SWITCHBOARD_POSTGRES_USER="$SWITCHBOARD_POSTGRES_DB"

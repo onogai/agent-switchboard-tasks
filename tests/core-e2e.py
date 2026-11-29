@@ -2,6 +2,7 @@
 disposable non-root Docker daemon. Reuse the pinned Core's real deployment
 harness, not its MCP fixture; install this exact Tasks checkout via real CLI.
 """
+import hashlib
 import io
 import json
 import os
@@ -10,8 +11,9 @@ import subprocess
 import sys
 import tarfile
 import unittest
+import time
 
-PIN = "11eee16230cc5d50a544f7607100514acc78e401"
+PIN = "2a259a5ddc53d831dd550622e0d3f8bd562541be"
 ROOT = Path(__file__).resolve().parents[1]
 CORE = Path(os.environ["TASKS_CORE_CHECKOUT"]).resolve()
 if os.environ.get("TASKS_DISPOSABLE_DOCKER") != "1" or os.getuid() == 0:
@@ -38,6 +40,11 @@ class TasksE2E(harness.RealPostgresRegistryTests):
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(self.fixture, filter="data")
         self.fixture_commit("Actual Tasks " + git(ROOT, "rev-parse", "HEAD"))
+
+    def identity(self, name):
+        # Keep raw generated credentials out of unittest assertion diffs.
+        allocation, cluster, system, oid, password = super().identity(name)
+        return allocation, cluster, system, oid, hashlib.sha256(password).hexdigest()
 
     def svc(self, name, service, *args):
         ids = self.docker("ps", "-q", "--filter", "label=com.docker.compose.project=switchboard-addon-" + name,
@@ -72,6 +79,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.assertTrue(self.approve(target,record["id"]))
         self.assertTrue(self.raw(target,records["claim_job"])["error"])
         self.assertTrue(self.raw(target,records["list_tasks"],profile="unattended")["denied"])
+        print("PASS Registry discovery, review, grant and denied unattended:", target, name, flush=True)
         return records
 
     def test_real_registry_install_grant_call_update_both_deployments(self):
@@ -93,6 +101,8 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.assertEqual(self.call(target,records["get_task"],{"key":marker})["task"]["key"],marker)
             self.assertEqual(ident,self.identity(name))
             records_by_target[target]=(name,records,ident,marker)
+            self.svc(name,"tasksexecutor","node","runner-gate-smoke.mjs")
+            print("PASS installation, restart, preserved identity and runner gate:",target,name,flush=True)
         self.assertNotEqual(records_by_target["portable"][2][0],records_by_target["production"][2][0])
         # Second instance on the same shared network; no cross-instance alias routing.
         target="portable"
@@ -107,6 +117,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.svc(peer,"tasks","node","--input-type=module","-e",
                      'import {createRequire} from "node:module"; import {databaseConfig} from "./db-config.mjs"; import assert from "node:assert/strict"; const {Client}=createRequire(import.meta.resolve("pg-boss"))("pg"); const c=new Client({...databaseConfig(),database:process.argv[1]}); await assert.rejects(()=>c.connect()); await c.end();',
                      ident[0]["database"])
+            print("PASS independent allocations, Registry routing and denied cross-DB access",flush=True)
             # Update the actual package without changing tool identities.
             readme=self.fixture/"README.md"
             readme.write_text(readme.read_text()+"\nDisposable update fixture.\n")
@@ -118,13 +129,18 @@ print('RESULT='+json.dumps(asyncio.run(run())))
                 self.assertEqual(after[upstream]["id"],record["id"])
                 self.assertEqual(after[upstream]["public_name"],record["public_name"])
                 self.assertEqual(after[upstream]["grants"],["interactive"])
+            print("PASS safe-state update, stable identity and Registry grants",flush=True)
             # Snapshot with enabled runtime, a claimed job and a queued job.
             # No model execution, no external workers or real credentials.
             self.svc(name,"tasks","node","queue-control.mjs","enable")
-            self.svc(name,"tasksrunner","touch","/tmp/switchboard-tasks-runner-enabled","/codex/enable-executor")
+            # No real authentication is present in this disposable installation.
+            # Claim the synthetic active attempt before enabling the runner marker.
             active=self.call(target,records["create_job"],{"data":{"marker":"active"},"expire_in_seconds":3600})["id"]
             self.assertEqual(self.call(target,records["claim_job"])["job"]["id"],active)
             queued=self.call(target,records["create_job"],{"data":{"marker":"queued"}})["id"]
+            self.svc(name,"tasksrunner","touch","/tmp/switchboard-tasks-runner-enabled","/codex/enable-executor")
+            # Real production runner has no Codex login; confirm no work ran.
+            self.assertEqual(self.svc(name,"tasksrunner","sh","-c","find /artifacts -name metadata.json | wc -l"),"0")
             # Deliberately fail a candidate before it accepts work. Core must
             # preserve the matching pre-update snapshot and stop writers.
             app=self.fixture/"server.mjs"
@@ -137,20 +153,35 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             fresh=set((root/".state-snapshots").iterdir())-previous
             self.assertEqual(len(fresh),1)
             snapshot=fresh.pop().name
+            # The failure must leave the matching source and all owned services stopped.
+            owned=self.docker("ps","-aq","--filter","label=com.docker.compose.project=switchboard-addon-"+name).splitlines()
+            self.assertEqual(len(owned),3)
+            self.assertEqual(self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+name),"")
+            self.cli("addon","restore-state",name,snapshot,"--yes","--dry-run")
             self.cli("addon","restore-state",name,snapshot,"--yes")
-            self.assertTrue(self.raw(target,records["claim_job"])["error"])
+            # Repeat the external claim to prove the restored gate is not transient.
+            for _ in range(3):
+                self.assertTrue(self.raw(target,records["claim_job"])["error"])
+                time.sleep(1)
             self.assertTrue(self.raw(target,records["complete_job"],{"id":active,"retry_count":0})["error"])
             self.svc(name,"tasksexecutor","node","runner-gate-smoke.mjs")
             self.assertEqual(self.call(target,records["get_job"],{"id":queued})["job"]["state"],"created")
             self.assertIsNotNone(self.call(target,records["get_job"],{"id":active})["job"])
+            self.assertEqual(self.svc(name,"tasksrunner","sh","-c","find /artifacts -name metadata.json | wc -l"),"0")
+            self.svc(name,"tasksrunner","test","-f","/codex/enable-executor")
+            print("PASS failed update, real snapshot restore, ignored historical opt-in and external claim fence",flush=True)
             # Explicit approval resumes claims, but never runs a model.
             self.svc(name,"tasks","node","queue-control.mjs","enable")
             self.assertEqual(self.call(target,records["claim_job"])["job"]["id"],queued)
             self.svc(name,"tasks","node","queue-control.mjs","disable")
+            print("PASS explicit post-restore approval",flush=True)
         finally:
             root=self.checkout/"addons"/peer
             if (root/"installation.json").is_file():
                 self.cli("addon","uninstall",peer,"--yes","--purge-data","--confirm-purge",peer)
 
 if __name__=="__main__":
-    unittest.main()
+    # Explicit suite: an accidental skip or empty suite is a failure.
+    suite=unittest.defaultTestLoader.loadTestsFromTestCase(TasksE2E)
+    result=unittest.TextTestRunner(verbosity=2).run(suite)
+    sys.exit(0 if result.wasSuccessful() and result.testsRun==1 and not result.skipped else 1)

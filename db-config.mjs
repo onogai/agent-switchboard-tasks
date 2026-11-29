@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {isIP} from 'node:net';
 
-// Core 11eee162: postgres_allocation.py NAME and token_urlsafe(48).
+// Core 2a259a5d (unchanged allocation contract): postgres_allocation.py NAME and token_urlsafe(48).
 const allowed=new Set(['PGHOST','PGPORT','PGDATABASE','PGUSER','PGPASSWORD_FILE']);
 const fail=key=>{throw new ConfigError('Invalid or missing '+key);};
 export class ConfigError extends Error {}

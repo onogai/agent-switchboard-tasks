@@ -10,7 +10,7 @@ From the Switchboard host checkout:
 ./switchboard addon https://github.com/onogai/agent-switchboard-tasks.git --target production --name tasks
 ```
 
-Requires accepted Core schema-v2 shared PostgreSQL provisioning; the development baseline is 11eee16230cc5d50a544f7607100514acc78e401, not release approval. Core provisions one restricted role/database and the private managed pgpassword file. Only the queue service receives it. Core also manages lifecycle and backups. No host ports or extra networks; SCRAM, not TLS. All three application containers retain read-only roots and dropped capabilities.
+Requires accepted Core schema-v2 shared PostgreSQL provisioning; the accepted Core baseline is 2a259a5ddc53d831dd550622e0d3f8bd562541be (Core PR #165); Tasks release approval remains separate. Core provisions one restricted role/database and the private managed pgpassword file. Only the queue service receives it. Core also manages lifecycle and backups. No host ports or extra networks; SCRAM, not TLS. All three application containers retain read-only roots and dropped capabilities.
 
 Initially approve tools for the interactive profile only. Do not enable unattended workers or migrate real schedules yet. No production rules are installed by default.
 
