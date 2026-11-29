@@ -5,9 +5,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const mcpToken=readFileSync(process.env.MCP_TOKEN_FILE,'utf8').trim();
 const runnerToken=readFileSync(process.env.RUNNER_TOKEN_FILE,'utf8').trim();
 const runnerURL=process.env.RUNNER_URL;
-const client=new Client({name:'tasks2-executor',version:'0.1.0'});
+const client=new Client({name:'tasks-executor',version:'0.1.0'});
 const transport=new StreamableHTTPClientTransport(new URL(process.env.MCP_URL),{requestInit:{headers:{Authorization:'Bearer '+mcpToken}}});
-let stopping=false,current=null;
+let stopping=false,current=null,uncertain=false;
+function fence(){if(!uncertain)console.error('Executor paused: outcome uncertain; reconcile and explicitly restart executor');uncertain=true;}
 const stop=()=>{stopping=true;current?.abort();};
 process.on('SIGTERM',stop);process.on('SIGINT',stop);
 async function call(name,args={}){
@@ -40,7 +41,7 @@ async function execute(job){
       try{await sleep(interval,undefined,{signal:hbStop.signal});}catch{return;}
       if(done)return;
       try{await call('heartbeat_job',attempt);}
-      catch(e){heartbeatLost=true;abort.abort();console.error('Heartbeat not confirmed',job.id);return;}
+      catch(e){heartbeatLost=true;fence();abort.abort();console.error('Heartbeat not confirmed',job.id);return;}
     }
   })();
   try{
@@ -56,18 +57,19 @@ async function execute(job){
   }catch(e){
     // A disconnected or lost response is ambiguous. Never retry the runtime
     // or report failure from this path; allow pg-boss to recover the lease.
-    console.error('Attempt not confirmed; left for queue recovery',job.id,e.message);
+    fence();
+    console.error('Attempt not confirmed; left for queue recovery',job.id);
   }finally{done=true;hbStop.abort();await heartbeat;current=null;}
 }
 try{
   await client.connect(transport,{timeout:10000});
   console.log('Executor connected; polling queue');
   while(!stopping){
-    if(await ready()&&!stopping){
+    if(!uncertain&&await ready()&&!stopping){
       try{
         const {job}=await call('claim_job');
         if(job){console.log('Claimed',job.id,job.retry_count);if(!stopping)await execute(job);continue;}
-      }catch(e){console.error('Claim failed',e.message);}
+      }catch(e){fence();console.error('Claim not confirmed');}
     }
     if(!stopping)await sleep(2000);
   }

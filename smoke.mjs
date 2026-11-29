@@ -7,7 +7,7 @@ assert(process.argv.includes('--fresh-queue'),'Run only against a fresh isolated
 const token=readFileSync(process.env.MCP_TOKEN_FILE,'utf8').trim();
 const endpoint='http://127.0.0.1:8776/mcp';
 assert.equal((await fetch(endpoint,{method:'POST'})).status,401);
-const c=new Client({name:'tasks2-smoke',version:'0.1.0'});
+const c=new Client({name:'tasks-smoke',version:'0.1.0'});
 const t=new StreamableHTTPClientTransport(new URL(endpoint),{requestInit:{headers:{Authorization:'Bearer '+token}}});
 const key='smoke-'+randomUUID();
 async function call(name,args={}){const r=await c.callTool({name,arguments:args});if(r.isError)throw Error(JSON.stringify(r.content));return JSON.parse(r.content[0].text);}
@@ -48,6 +48,7 @@ try{
   assert.equal(second.retry_count,first.retry_count+1);
   await assert.rejects(()=>call('heartbeat_job',{id:first.id,retry_count:first.retry_count}));
   await assert.rejects(()=>call('complete_job',{id:first.id,retry_count:first.retry_count}));
+  await assert.rejects(()=>call('fail_job',{id:first.id,retry_count:first.retry_count,error:'stale'}));
   await call('complete_job',{id:second.id,retry_count:second.retry_count});
   console.log('PASS: auth, schedule, claim, heartbeat, completion, retry, stale attempt rejection');
 }finally{try{await call('delete_task',{key});}finally{await c.close();}}

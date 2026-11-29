@@ -1,6 +1,6 @@
 import express from 'express';
-import { readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import {runnerGate,enabled as gateEnabled,disable} from './runtime-gate.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -11,7 +11,8 @@ const home=process.env.CODEX_HOME,artifacts=process.env.ARTIFACTS_DIR;
 const binary=process.env.CODEX_BIN||'codex';
 const token=readFileSync(process.env.RUNNER_TOKEN_FILE,'utf8').trim();
 if(!home||!artifacts||token.length<32)throw Error('Invalid runner configuration');
-const enabled=()=>existsSync(join(home,'enable-executor'));
+disable(runnerGate);
+const enabled=()=>gateEnabled(runnerGate);
 let busy=false,active=null,stopping=false,loginUntil=0;
 async function readiness(){
   if(stopping)return {ready:false,reason:'stopping'};
@@ -38,6 +39,7 @@ app.post('/run',express.json({limit:'1mb'}),async(q,r)=>{
   if(!parsed.success)return r.status(400).json({error:'Invalid request'});
   const {job,deadline}=parsed.data;
   if(stopping)return r.status(503).json({error:'Runner stopping'});
+  if(!enabled())return r.status(503).json({error:'Runner execution disabled'});
   if(busy)return r.status(409).json({error:'Runner busy'});
   if(deadline<=Date.now()||deadline>Date.now()+3600000)return r.status(400).json({error:'Invalid execution deadline'});
   busy=true;const controller=new AbortController();active=controller;
