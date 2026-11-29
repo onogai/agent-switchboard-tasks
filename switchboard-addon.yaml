@@ -1,12 +1,13 @@
 schema: 2
-id: tasks2
-name: Tasks 2
+id: tasks
+name: Tasks
 icon: assets/icon.svg
 compose: compose.addon.yaml
-service: tasks2
-services: tasks2,tasks2postgres,tasks2executor,tasks2runner
-state_dirs: postgres,codexhome,artifacts
-secret_files: mcptoken,pgpassword,runnertoken
+service: tasks
+services: tasks,tasksexecutor,tasksrunner
+state_dirs: codexhome,artifacts
+secret_files: mcptoken,runnertoken
+postgres: true
 mcp_auth: bearer
 mcp_port: 8776
 mcp_path: /mcp
