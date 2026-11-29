@@ -24,12 +24,13 @@ case "$TASKS_LOG_DIR/" in "$ROOT/"*|"$CORE/"*) echo 'Log directory must be outsi
 mkdir -m 700 "$TASKS_LOG_DIR"
 LOG="$TASKS_LOG_DIR"
 export TASKS_CORE_CHECKOUT="$CORE" PYTHONDONTWRITEBYTECODE=1
+baseline_networks="$(docker network ls --format '{{.ID}} {{.Name}}' | sort)"
 empty_daemon(){
   local containers volumes networks
   containers="$(docker ps -aq)" || return 1
   volumes="$(docker volume ls -q)" || return 1
-  networks="$(docker network ls --format '{{.Name}}')" || return 1
-  [[ -z "$containers" && -z "$volumes" && "$networks" != *agent-switchboard_default* ]]
+  networks="$(docker network ls --format '{{.ID}} {{.Name}}' | sort)" || return 1
+  [[ -z "$containers" && -z "$volumes" && "$networks" == "$baseline_networks" && "$networks" != *agent-switchboard_default* ]]
 }
 {
   echo "Tasks SHA: $TASKS_EXPECTED_SHA"; echo "Core SHA: $CORE_PIN"
