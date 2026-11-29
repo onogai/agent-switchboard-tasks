@@ -16,4 +16,9 @@ if [ ! -s "$PGDATA/PG_VERSION" ]; then
   # Do not erase a partially initialized or unknown data directory.
   initdb -D "$PGDATA" --username=tasks2 --pwfile=/run/secrets/pgpassword --auth-local=trust --auth-host=scram-sha-256
 fi
+# initdb only creates loopback TCP rules. Permit the add-on's authenticated
+# database user from the shared Docker network, including IPv6.
+for rule in 'host postgres tasks2 0.0.0.0/0 scram-sha-256' 'host postgres tasks2 ::/0 scram-sha-256'; do
+  grep -Fxq "$rule" "$PGDATA/pg_hba.conf" || printf '%s\n' "$rule" >> "$PGDATA/pg_hba.conf"
+done
 exec postgres -D "$PGDATA" -c listen_addresses='*' -c unix_socket_directories=/tmp -c password_encryption=scram-sha-256
