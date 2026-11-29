@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "Standalone failed at line %s (exit %s)\n" "$LINENO" "$?" >&2' ERR
 cd "$(dirname "$0")/.."
 [[ "${TASKS_DISPOSABLE_DOCKER:-}" == 1 && "$(id -u)" != 0 ]] || { echo 'Requires explicitly opted-in disposable non-root Docker host'; exit 1; }
 # Own every resource through a random name and private temp state.
@@ -53,10 +54,14 @@ cp "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword" "$SWITCHBOARD_ADDON_STATE/valid
 openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
 status=0
 timeout 30s docker compose -f compose.addon.yaml -f compose.ci.yaml run --rm -T --no-deps tasks node server.mjs > "$SWITCHBOARD_ADDON_STATE/auth-failure.log" 2>&1 || status=$?
-test "$status" -eq 1
-grep -q 'Tasks startup/runtime:' "$SWITCHBOARD_ADDON_STATE/auth-failure.log"
 if grep -Fq -f "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword" "$SWITCHBOARD_ADDON_STATE/auth-failure.log" || grep -Fq -f "$SWITCHBOARD_ADDON_STATE/valid-password" "$SWITCHBOARD_ADDON_STATE/auth-failure.log"; then
   echo 'Credential disclosed in startup error'; exit 1
+fi
+if [[ "$status" != 1 ]] || ! grep -q 'Tasks startup/runtime:' "$SWITCHBOARD_ADDON_STATE/auth-failure.log"; then
+  printf 'Wrong-password probe failed: expected exit=1 and sanitized application diagnostic; actual exit=%s\n' "$status" >&2
+  # Only print after the credential check above passed. No shell xtrace or SQL.
+  tail -n 40 "$SWITCHBOARD_ADDON_STATE/auth-failure.log" >&2
+  exit 1
 fi
 cat "$SWITCHBOARD_ADDON_STATE/valid-password" > "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
 rm "$SWITCHBOARD_ADDON_STATE/valid-password" "$SWITCHBOARD_ADDON_STATE/auth-failure.log"

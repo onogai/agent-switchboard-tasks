@@ -42,9 +42,41 @@ class TasksE2E(harness.RealPostgresRegistryTests):
         self.fixture_commit("Actual Tasks " + git(ROOT, "rev-parse", "HEAD"))
 
     def cli(self, *args):
-        # Do not print raw command output: installer output may contain secrets.
+        # The parent harness intentionally suppresses all stderr on failure.
+        # Capture local fixture diagnostics before its automatic teardown.
         print("Core CLI:", " ".join(args[:2]), flush=True)
-        return super().cli(*args)
+        result = subprocess.run(("./switchboard", *args), cwd=self.checkout,
+                                env=self.env, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=900)
+        if result.returncode:
+            # Only synthetic test credentials exist in the fixture. Redact
+            # known secret file contents and sensitive env values nonetheless.
+            diagnostic = result.stdout + "\n" + result.stderr
+            secrets = set()
+            for path in self.checkout.rglob("*"):
+                if not path.is_file() or path.is_symlink():
+                    continue
+                if path.parent.name == "secrets" or path.name in {".env", "secrets.env", ".env.production", ".env.core.fixture", ".env.manager.fixture"}:
+                    try:
+                        value = path.read_text()
+                    except (OSError, UnicodeError):
+                        continue
+                    if path.parent.name == "secrets":
+                        if len(value.strip()) >= 8:
+                            secrets.add(value.strip())
+                    else:
+                        for line in value.splitlines():
+                            key, sep, val = line.partition("=")
+                            if sep and any(word in key.upper() for word in ("SECRET", "TOKEN", "PASSWORD", "KEY")):
+                                val=val.strip().strip("\"'")
+                                if len(val)>=8:
+                                    secrets.add(val)
+            for value in sorted(secrets, key=len, reverse=True):
+                diagnostic=diagnostic.replace(value,"[REDACTED]")
+            print("Core CLI failed (exit %s); fixture diagnostic:" % result.returncode, flush=True)
+            print("\n".join(diagnostic.splitlines()[-60:]), flush=True)
+            self.fail("Core CLI failed (exit %s)" % result.returncode)
+        return result.stdout.strip()
 
     def identity(self, name):
         # Keep raw generated credentials out of unittest assertion diffs.
