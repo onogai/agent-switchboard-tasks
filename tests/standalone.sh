@@ -13,7 +13,7 @@ export SWITCHBOARD_POSTGRES_HOST="$COMPOSE_PROJECT_NAME-db" SWITCHBOARD_POSTGRES
 export SWITCHBOARD_POSTGRES_DB="sb_$(openssl rand -hex 16)"
 export SWITCHBOARD_POSTGRES_USER="$SWITCHBOARD_POSTGRES_DB"
 db="$SWITCHBOARD_POSTGRES_HOST"
-dc(){ docker compose -f compose.addon.yaml -f compose.ci.yaml "$@"; }
+dc(){ timeout -k 10s 600s docker compose -f compose.addon.yaml -f compose.ci.yaml "$@"; }
 wait_queue(){
   for i in $(seq 1 120); do
     if dc exec -T tasks node -e 'fetch("http://127.0.0.1:8776/health",{signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' >/dev/null 2>&1; then return 0; fi
@@ -48,12 +48,23 @@ done
 docker exec -u postgres "$db" sh -ec 'printf "%s\n" "local all postgres trust" "host sameuser all 0.0.0.0/0 scram-sha-256" "host sameuser all ::/0 scram-sha-256" "host all all 0.0.0.0/0 reject" "host all all ::/0 reject" > "$PGDATA/pg_hba.conf"; pg_ctl reload -D "$PGDATA"' >/dev/null
 dc config --quiet
 dc build
+# Verify the actual images can load code as the non-root host UID even when
+# Git checkout used umask 077. No database or external credentials needed.
+for service in tasks tasksexecutor tasksrunner; do
+  image="$COMPOSE_PROJECT_NAME-$service"
+  docker run --rm --user "$HOST_UID:$HOST_GID" --entrypoint node "$image" --check "$([[ "$service" == tasksrunner ]] && echo /app/runner-server.mjs || echo /app/server.mjs)"
+done
+echo 'PASS non-root runtime source readability'
 # Actual auth failure against the running restricted-role database. Keep both
 # credentials private and verify sanitized output.
 cp "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword" "$SWITCHBOARD_ADDON_STATE/valid-password"
 openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
-status=0
-timeout 30s docker compose -f compose.addon.yaml -f compose.ci.yaml run --rm -T --no-deps tasks node server.mjs > "$SWITCHBOARD_ADDON_STATE/auth-failure.log" 2>&1 || status=$?
+# Detached run + Docker wait avoids a stuck Compose attach process on failure.
+fault_container="$COMPOSE_PROJECT_NAME-auth-probe"
+echo 'Checking wrong-password startup (bounded)'
+timeout -k 5s 30s docker compose -f compose.addon.yaml -f compose.ci.yaml run -d --no-deps --name "$fault_container" tasks node server.mjs >/dev/null
+status="$(timeout -k 5s 30s docker wait "$fault_container")"
+docker logs "$fault_container" > "$SWITCHBOARD_ADDON_STATE/auth-failure.log" 2>&1
 if grep -Fq -f "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword" "$SWITCHBOARD_ADDON_STATE/auth-failure.log" || grep -Fq -f "$SWITCHBOARD_ADDON_STATE/valid-password" "$SWITCHBOARD_ADDON_STATE/auth-failure.log"; then
   echo 'Credential disclosed in startup error'; exit 1
 fi
@@ -63,6 +74,8 @@ if [[ "$status" != 1 ]] || ! grep -q 'Tasks startup/runtime:' "$SWITCHBOARD_ADDO
   tail -n 40 "$SWITCHBOARD_ADDON_STATE/auth-failure.log" >&2
   exit 1
 fi
+docker rm -fv "$fault_container" >/dev/null
+fault_container=""
 cat "$SWITCHBOARD_ADDON_STATE/valid-password" > "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
 rm "$SWITCHBOARD_ADDON_STATE/valid-password" "$SWITCHBOARD_ADDON_STATE/auth-failure.log"
 echo 'PASS restricted-role authentication failure and sanitized startup'

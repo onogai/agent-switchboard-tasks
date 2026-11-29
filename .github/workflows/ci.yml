@@ -29,6 +29,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Exercise restricted checkout modes (umask 077 equivalent)
+        run: git ls-files -z | xargs -0 chmod go-rwx
       - run: bash tests/standalone.sh
   lockfile:
     runs-on: ubuntu-latest
