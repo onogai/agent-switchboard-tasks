@@ -38,6 +38,10 @@ jobs:
       - name: Generate candidate lock if missing (not acceptance)
         if: hashFiles('package-lock.json') == ''
         run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Export generated public npm lockfile for handoff
+        if: hashFiles('package-lock.json') != ''
+        run: |
+          node -e 'const b=require("fs").readFileSync("package-lock.json").toString("base64");for(let i=0;i<b.length;i+=1024)console.log("LOCKFILE_CHUNK:"+b.slice(i,i+1024))'
       - uses: actions/upload-artifact@v4
         with:
           name: package-lock-candidate
