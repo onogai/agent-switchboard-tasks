@@ -4,9 +4,9 @@ name: Tasks 2 (pg-boss)
 icon: assets/icon.svg
 compose: compose.addon.yaml
 service: tasks2
-services: tasks2,tasks2postgres
-state_dirs: postgres
-secret_files: mcptoken,pgpassword
+services: tasks2,tasks2postgres,tasks2executor,tasks2runner
+state_dirs: postgres,codexhome,artifacts
+secret_files: mcptoken,pgpassword,runnertoken
 mcp_auth: bearer
 mcp_port: 8776
 mcp_path: /mcp
