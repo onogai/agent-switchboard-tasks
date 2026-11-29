@@ -1,0 +1,8 @@
+FROM node:22-bookworm-slim
+WORKDIR /app
+COPY package.json ./
+RUN npm install --omit=dev --no-audit --no-fund
+COPY server.mjs smoke.mjs ./
+USER 10001:10001
+EXPOSE 8776
+CMD ["node","server.mjs"]

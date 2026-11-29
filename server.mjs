@@ -1,0 +1,110 @@
+import express from 'express';
+import { readFileSync } from 'node:fs';
+import { timingSafeEqual } from 'node:crypto';
+import { PgBoss } from 'pg-boss';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+
+function secret(name) {
+  const value = readFileSync(process.env[name], 'utf8').trim();
+  if (value.length < 32) throw new Error('Missing or weak secret: '+name);
+  return value;
+}
+const token = secret('MCP_TOKEN_FILE');
+const boss = new PgBoss({
+  host: process.env.PGHOST, port: Number(process.env.PGPORT || 5432),
+  database: process.env.PGDATABASE, user: process.env.PGUSER,
+  password: secret('PGPASSWORD_FILE'), schedule: true, supervise: true, migrate: true
+});
+boss.on('error', error => console.error('pg-boss:', error.message));
+await boss.start();
+const queue = 'tasks2';
+await boss.createQueue(queue, {
+  retryLimit: 1, heartbeatSeconds: 600, expireInSeconds: 3600,
+  retentionSeconds: 86400, deleteAfterSeconds: 604800
+});
+const attempt = { id: z.string().uuid(), retry_count: z.number().int().nonnegative() };
+const payload = z.record(z.unknown());
+const opts = {
+  priority: z.number().int().min(0).max(100).default(0),
+  retry_limit: z.number().int().min(0).max(10).default(1),
+  heartbeat_seconds: z.number().int().min(10).max(86400).optional(),
+  expire_in_seconds: z.number().int().min(10).max(1209600).optional(),
+  retention_seconds: z.number().int().min(1).max(1209600).optional()
+};
+const jobOptions = a => ({
+  priority: a.priority, retryLimit: a.retry_limit,
+  ...(a.heartbeat_seconds === undefined ? {} : {heartbeatSeconds:a.heartbeat_seconds}),
+  ...(a.expire_in_seconds === undefined ? {} : {expireInSeconds:a.expire_in_seconds}),
+  ...(a.retention_seconds === undefined ? {} : {retentionSeconds:a.retention_seconds})
+});
+const reply = value => ({content:[{type:'text',text:JSON.stringify(value)}]});
+const key = z.string().min(1).max(100);
+const settle = async (fn, a, data) => {
+  const result = await fn(queue, {id:a.id,retryCount:a.retry_count}, ...(data === undefined ? [] : [data]));
+  if (result.affected !== 1) throw new Error('Attempt not accepted');
+  return result;
+};
+function createServer() {
+  const s = new McpServer({name:'switchboard-tasks2',version:'0.1.0'});
+  const tool = (name, description, inputSchema, readOnlyHint, fn) =>
+    s.registerTool(name,{description,inputSchema,annotations:{readOnlyHint,destructiveHint:!readOnlyHint}},async a=>{
+      try { return reply(await fn(a)); }
+      catch(e) { return {isError:true,content:[{type:'text',text:e.message}]}; }
+    });
+  tool('pgboss_send','Enqueue one job. No agent runs automatically.',{data:payload,...opts},false,async a=>{
+    const id=await boss.send(queue,a.data,jobOptions(a));
+    if(!id) throw new Error('Job not enqueued');
+    return {id};
+  });
+  tool('pgboss_schedule','Create or replace a recurring schedule. missed=once coalesces scheduler downtime, not legacy merge_next.',{key,cron:z.string().min(1),timezone:z.string().default('UTC'),missed:z.enum(['skip','once']).default('skip'),data:payload,...opts},false,async a=>{
+    await boss.schedule(queue,a.cron,a.data,{...jobOptions(a),key:a.key,tz:a.timezone,missed:a.missed});
+    return {schedule:await boss.getSchedule(queue,a.key)};
+  });
+  tool('pgboss_unschedule','Remove a schedule; already generated jobs are unaffected.',{key},false,async a=>{
+    await boss.unschedule(queue,a.key);return {removed:true};
+  });
+  tool('pgboss_list_schedules','Read schedules.',{},true,async()=>({schedules:await boss.getSchedules(queue)}));
+  tool('pgboss_preview_schedule','Preview future occurrences without creating a schedule.',{cron:z.string().min(1),timezone:z.string().default('UTC'),count:z.number().int().min(1).max(20).default(5)},true,async a=>({occurrences:boss.previewSchedule(a.cron,{tz:a.timezone,count:a.count})}));
+  tool('pgboss_claim','Claim one ready job; retain id and retry_count for all outcome calls.',{},false,async()=>{
+    const [j]=await boss.fetch(queue,{batchSize:1,includeMetadata:true});
+    return {task:j?{id:j.id,retry_count:j.retryCount,data:j.data,priority:j.priority,heartbeat_seconds:j.heartbeatSeconds,started_on:j.startedOn,expire_in_seconds:j.expireInSeconds}:null};
+  });
+  tool('pgboss_heartbeat','Renew heartbeat for exact attempt, not absolute execution timeout.',attempt,false,a=>settle(boss.touch.bind(boss),a));
+  tool('pgboss_complete','Complete exact attempt with structured result.',{...attempt,result:payload.default({})},false,a=>settle(boss.complete.bind(boss),a,a.result));
+  tool('pgboss_fail','Fail exact attempt, subject to retry policy.',{...attempt,error:z.string().min(1)},false,a=>settle(boss.fail.bind(boss),a,{error:a.error}));
+  tool('pgboss_get_job','Read stored job metadata and result.',{id:z.string().uuid()},true,async a=>({job:await boss.getJobById(queue,a.id)}));
+  return s;
+}
+const app=express();
+app.disable('x-powered-by');
+let stopping=false;
+app.get('/health',async(_req,res)=>{
+  if(stopping)return res.status(503).json({ok:false});
+  try {await boss.getSchedules(queue);res.json({ok:true});}
+  catch {res.status(503).json({ok:false});}
+});
+app.use('/mcp',(req,res,next)=>{
+  const supplied=Buffer.from(req.get('authorization')??'');
+  const expected=Buffer.from('Bearer '+token);
+  if(supplied.length!==expected.length||!timingSafeEqual(supplied,expected))return res.status(401).json({error:'Unauthorized'});
+  if(stopping)return res.status(503).end();
+  next();
+});
+app.post('/mcp',express.json({limit:'1mb'}),async(req,res)=>{
+  const s=createServer();
+  const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
+  res.on('close',()=>{void s.close().catch(()=>{});});
+  try {await s.connect(transport);await transport.handleRequest(req,res,req.body);}
+  catch(e){console.error('MCP:',e.message);if(!res.headersSent)res.status(500).json({jsonrpc:'2.0',id:null,error:{code:-32603,message:'Internal error'}});}
+});
+app.all('/mcp',(_req,res)=>res.status(405).end());
+const http=app.listen(8776,'0.0.0.0',()=>console.log('Tasks2 MCP ready'));
+async function stop(){
+  if(stopping)return;
+  stopping=true;
+  try {await new Promise(resolve=>http.close(resolve));await boss.stop();process.exit(0);}
+  catch(e){console.error(e.message);process.exit(1);}
+}
+process.on('SIGTERM',()=>void stop());process.on('SIGINT',()=>void stop());

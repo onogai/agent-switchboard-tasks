@@ -1,0 +1,42 @@
+name: Tasks2 CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      COMPOSE_PROJECT_NAME: tasks2-ci
+      SWITCHBOARD_ADDON_INSTANCE: tasks2-ci
+      SWITCHBOARD_ADDONS_NETWORK: tasks2-ci-net
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare installer-like state
+        run: |
+          state="$RUNNER_TEMP/tasks2-state"
+          mkdir -p "$state/postgres" "$state/secrets"
+          chmod 700 "$state" "$state/postgres" "$state/secrets"
+          umask 077
+          openssl rand -hex 32 > "$state/secrets/pgpassword"
+          openssl rand -hex 32 > "$state/secrets/mcptoken"
+          echo "SWITCHBOARD_ADDON_STATE=$state" >> "$GITHUB_ENV"
+          echo "HOST_UID=$(id -u)" >> "$GITHUB_ENV"
+          echo "HOST_GID=$(id -g)" >> "$GITHUB_ENV"
+          docker network create "$SWITCHBOARD_ADDONS_NETWORK"
+      - name: Validate compose
+        run: docker compose -f compose.addon.yaml config --quiet
+      - name: Build and start
+        run: docker compose -f compose.addon.yaml up -d --build --wait --wait-timeout 180
+      - name: Run MCP integration test
+        run: docker compose -f compose.addon.yaml exec -T tasks2 node smoke.mjs --fresh-queue
+      - name: Diagnostics
+        if: failure()
+        run: docker compose -f compose.addon.yaml logs --tail=100
+      - name: Cleanup
+        if: always()
+        run: |
+          docker compose -f compose.addon.yaml down || true
+          docker network rm "$SWITCHBOARD_ADDONS_NETWORK" || true

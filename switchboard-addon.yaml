@@ -1,0 +1,12 @@
+schema: 2
+id: tasks2
+name: Tasks 2 (pg-boss)
+icon: assets/icon.svg
+compose: compose.addon.yaml
+service: tasks2
+services: tasks2,tasks2postgres
+state_dirs: postgres
+secret_files: mcptoken,pgpassword
+mcp_auth: bearer
+mcp_port: 8776
+mcp_path: /mcp
