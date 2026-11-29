@@ -17,7 +17,7 @@ jobs:
           node-version: '22.16.0'
       - run: |
           npm run check && npm test
-          bash -n tests/standalone.sh tests/run-vm-suite.sh
+          bash -n tests/standalone.sh && bash -n tests/run-vm-suite.sh
           node --check tests/ack-proxy.mjs && node --check tests/ack-smoke.mjs
           python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("tests/core-e2e.py").read_text())'
   standalone:
