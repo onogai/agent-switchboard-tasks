@@ -35,13 +35,14 @@ jobs:
         run: docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2 node smoke.mjs --fresh-queue
       - name: Check real Codex CLI
         run: |
+          docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2runner node --check auth.mjs
           docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2runner codex --version
           docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2runner codex exec --help
       - name: Test executor and persistent session using synthetic Codex
         run: |
           docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2runner touch /codex/enable-executor
           docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2 node executor-smoke.mjs
-          docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2runner sh -c 'test "$(find /artifacts -name metadata.json | wc -l)" -eq 2'
+          docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2runner sh -c 'test "$(find /artifacts -name metadata.json | wc -l)" -eq 4'
       - name: Diagnostics
         if: failure()
         run: docker compose -f compose.addon.yaml -f compose.ci.yaml logs --tail=100

@@ -1,6 +1,6 @@
 schema: 2
 id: tasks2
-name: Tasks 2 (pg-boss)
+name: Tasks 2
 icon: assets/icon.svg
 compose: compose.addon.yaml
 service: tasks2

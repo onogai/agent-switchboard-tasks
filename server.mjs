@@ -53,28 +53,29 @@ function createServer() {
       try { return reply(await fn(a)); }
       catch(e) { return {isError:true,content:[{type:'text',text:e.message}]}; }
     });
-  tool('pgboss_send','Enqueue one job. No agent runs automatically.',{data:payload,...opts},false,async a=>{
+  tool('create_job','Enqueue a standalone Job for execution by a worker.',{data:payload,...opts},false,async a=>{
     const id=await boss.send(queue,a.data,jobOptions(a));
     if(!id) throw new Error('Job not enqueued');
     return {id};
   });
-  tool('pgboss_schedule','Create or replace a recurring schedule. missed=once coalesces scheduler downtime, not legacy merge_next.',{key,cron:z.string().min(1),timezone:z.string().default('UTC'),missed:z.enum(['skip','once']).default('skip'),data:payload,...opts},false,async a=>{
-    await boss.schedule(queue,a.cron,a.data,{...jobOptions(a),key:a.key,tz:a.timezone,missed:a.missed});
-    return {schedule:await boss.getSchedule(queue,a.key)};
+  tool('upsert_task','Create or replace a scheduled Task that generates Jobs. missed=once coalesces scheduler downtime, not legacy merge_next.',{key,cron:z.string().min(1),timezone:z.string().default('UTC'),missed:z.enum(['skip','once']).default('skip'),data:payload,...opts},false,async a=>{
+    await boss.schedule(queue,a.cron,{...a.data,task_id:a.data.task_id??a.key},{...jobOptions(a),key:a.key,tz:a.timezone,missed:a.missed});
+    return {task:await boss.getSchedule(queue,a.key)};
   });
-  tool('pgboss_unschedule','Remove a schedule; already generated jobs are unaffected.',{key},false,async a=>{
+  tool('delete_task','Delete a scheduled Task; already generated Jobs are unaffected.',{key},false,async a=>{
     await boss.unschedule(queue,a.key);return {removed:true};
   });
-  tool('pgboss_list_schedules','Read schedules.',{},true,async()=>({schedules:await boss.getSchedules(queue)}));
-  tool('pgboss_preview_schedule','Preview future occurrences without creating a schedule.',{cron:z.string().min(1),timezone:z.string().default('UTC'),count:z.number().int().min(1).max(20).default(5)},true,async a=>({occurrences:boss.previewSchedule(a.cron,{tz:a.timezone,count:a.count})}));
-  tool('pgboss_claim','Claim one ready job; retain id and retry_count for all outcome calls.',{},false,async()=>{
+  tool('list_tasks','List scheduled Task definitions.',{},true,async()=>({tasks:await boss.getSchedules(queue)}));
+  tool('get_task','Read one scheduled Task definition.',{key},true,async a=>({task:await boss.getSchedule(queue,a.key)??null}));
+  tool('preview_task','Preview future occurrences without creating a schedule.',{cron:z.string().min(1),timezone:z.string().default('UTC'),count:z.number().int().min(1).max(20).default(5)},true,async a=>({occurrences:boss.previewSchedule(a.cron,{tz:a.timezone,count:a.count})}));
+  tool('claim_job','Claim one ready job; retain id and retry_count for all outcome calls.',{},false,async()=>{
     const [j]=await boss.fetch(queue,{batchSize:1,includeMetadata:true});
-    return {task:j?{id:j.id,retry_count:j.retryCount,data:j.data,priority:j.priority,heartbeat_seconds:j.heartbeatSeconds,started_on:j.startedOn,expire_in_seconds:j.expireInSeconds}:null};
+    return {job:j?{id:j.id,retry_count:j.retryCount,data:j.data,priority:j.priority,heartbeat_seconds:j.heartbeatSeconds,started_on:j.startedOn,expire_in_seconds:j.expireInSeconds}:null};
   });
-  tool('pgboss_heartbeat','Renew heartbeat for exact attempt, not absolute execution timeout.',attempt,false,a=>settle(boss.touch.bind(boss),a));
-  tool('pgboss_complete','Complete exact attempt with structured result.',{...attempt,result:payload.default({})},false,a=>settle(boss.complete.bind(boss),a,a.result));
-  tool('pgboss_fail','Fail exact attempt, subject to retry policy.',{...attempt,error:z.string().min(1)},false,a=>settle(boss.fail.bind(boss),a,{error:a.error}));
-  tool('pgboss_get_job','Read stored job metadata and result.',{id:z.string().uuid()},true,async a=>({job:await boss.getJobById(queue,a.id)}));
+  tool('heartbeat_job','Renew heartbeat for exact attempt, not absolute execution timeout.',attempt,false,a=>settle(boss.touch.bind(boss),a));
+  tool('complete_job','Complete exact attempt with structured result.',{...attempt,result:payload.default({})},false,a=>settle(boss.complete.bind(boss),a,a.result));
+  tool('fail_job','Fail exact attempt, subject to retry policy.',{...attempt,error:z.string().min(1)},false,a=>settle(boss.fail.bind(boss),a,{error:a.error}));
+  tool('get_job','Read stored job metadata and result.',{id:z.string().uuid()},true,async a=>({job:await boss.getJobById(queue,a.id)}));
   return s;
 }
 const app=express();

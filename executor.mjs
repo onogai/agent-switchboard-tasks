@@ -15,11 +15,16 @@ async function call(name,args={}){
   if(r.isError)throw Error('Queue rejected '+name);
   return JSON.parse(r.content[0].text);
 }
+let lastReadiness=null;
 async function ready(){
+  let state;
   try{
     const r=await fetch(runnerURL+'/ready',{headers:{Authorization:'Bearer '+runnerToken},signal:AbortSignal.timeout(7000)});
-    return r.ok&&(await r.json()).ready===true;
-  }catch{return false;}
+    state=r.ok?await r.json():{ready:false,reason:'http_'+r.status};
+  }catch{state={ready:false,reason:'runner_unreachable'};}
+  const label=state.ready?'ready':(state.reason||'not_ready');
+  if(label!==lastReadiness){console.log('Runner readiness:',label);lastReadiness=label;}
+  return state.ready===true;
 }
 async function execute(job){
   const attempt={id:job.id,retry_count:job.retry_count};
@@ -34,7 +39,7 @@ async function execute(job){
     while(!done){
       try{await sleep(interval,undefined,{signal:hbStop.signal});}catch{return;}
       if(done)return;
-      try{await call('pgboss_heartbeat',attempt);}
+      try{await call('heartbeat_job',attempt);}
       catch(e){heartbeatLost=true;abort.abort();console.error('Heartbeat not confirmed',job.id);return;}
     }
   })();
@@ -45,8 +50,8 @@ async function execute(job){
     const result=await res.json();
     if(!['succeeded','failed'].includes(result.status)||typeof result.summary!=='string')throw Error('Invalid runner response');
     if(heartbeatLost||stopping)return;
-    if(result.status==='succeeded')await call('pgboss_complete',{...attempt,result});
-    else await call('pgboss_fail',{...attempt,error:JSON.stringify(result)});
+    if(result.status==='succeeded')await call('complete_job',{...attempt,result});
+    else await call('fail_job',{...attempt,error:JSON.stringify(result)});
     console.log('Settled',job.id,job.retry_count,result.status);
   }catch(e){
     // A disconnected or lost response is ambiguous. Never retry the runtime
@@ -56,11 +61,12 @@ async function execute(job){
 }
 try{
   await client.connect(transport,{timeout:10000});
+  console.log('Executor connected; polling queue');
   while(!stopping){
     if(await ready()&&!stopping){
       try{
-        const {task}=await call('pgboss_claim');
-        if(task){if(!stopping)await execute(task);continue;}
+        const {job}=await call('claim_job');
+        if(job){console.log('Claimed',job.id,job.retry_count);if(!stopping)await execute(job);continue;}
       }catch(e){console.error('Claim failed',e.message);}
     }
     if(!stopping)await sleep(2000);
