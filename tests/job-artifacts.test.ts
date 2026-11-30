@@ -17,7 +17,7 @@ function fixture(t:TestContext){
   const roots={artifacts:join(root,'artifacts'),sessions:join(root,'sessions'),archived:join(root,'archived')};
   const a=join(roots.artifacts,job,'0'),b=join(roots.artifacts,job,'2'),day=join(roots.sessions,'2026','11','30');
   for(const d of [a,b,day,roots.archived])mkdirSync(d,{recursive:true});
-  const read=(args:Record<string,unknown>)=>getJobArtifact(z.object(artifactShape).parse({job_id:job,artifact:'events',...args}),async id=>id===job,roots);
+  const read=async(args:Record<string,unknown>)=>getJobArtifact(z.object(artifactShape).parse({job_id:job,artifact:'events',...args}),async id=>id===job,roots);
   return {root,roots,a,b,day,read};
 }
 test('existing attempts, exact selection, missing and empty artifacts',async t=>{

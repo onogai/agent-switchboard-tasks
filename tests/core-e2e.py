@@ -15,6 +15,7 @@ import unittest
 import time
 
 PIN = "bc56ca01381004906203fda5f9535f048bd14c01"
+PRE_ARTIFACTS = "a080e14d5c996a262aaa2f223a1dac6b77bfc2a6"
 ROOT = Path(__file__).resolve().parents[1]
 CORE = Path(os.environ["TASKS_CORE_CHECKOUT"]).resolve()
 if os.environ.get("TASKS_DISPOSABLE_DOCKER") != "1" or os.getuid() == 0:
@@ -34,18 +35,15 @@ import test_postgres_registry_docker as harness
 class TasksE2E(harness.RealPostgresRegistryTests):
     def setUp(self):
         super().setUp()
-        # The harness created a local Git fixture with an HTTPS clone rewrite.
-        # Replace its committed files with the actual Tasks revision, not a stub.
-        self.run_command("git", "-C", str(self.fixture), "rm", "-r", ".")
-        archive = subprocess.check_output(["git", "-C", str(ROOT), "archive", "HEAD"])
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            tar.extractall(self.fixture, filter="data")
-        self.fixture_commit("Actual Tasks " + git(ROOT, "rev-parse", "HEAD"))
+        # Build the helper from this exact revision, then install the actual
+        # previous release to exercise the managed update of existing data.
+        self.fixture_revision("HEAD")
         # Production images exclude test code. Build an isolated helper image
         # from the same immutable source; no production service uses this tag.
         self.helper_image="tasks-e2e-helper:"+self.base.name.lower()
         self.addCleanup(self.docker,"image","rm",self.helper_image)
         self.docker("build","--target","test","-t",self.helper_image,str(self.fixture))
+        self.fixture_revision(PRE_ARTIFACTS)
         # Test-only trace exposes the static snapshot rejection reason without
         # modifying the accepted Core sources or printing frame locals.
         trace_dir=self.base/"snapshot-diagnostics"
@@ -72,6 +70,13 @@ def trace(frame,event,arg):
 sys.settrace(trace)
 """)
         self.snapshot_trace_dir=trace_dir
+
+    def fixture_revision(self, ref):
+        self.run_command("git", "-C", str(self.fixture), "rm", "-r", ".")
+        archive = subprocess.check_output(["git", "-C", str(ROOT), "archive", ref])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(self.fixture, filter="data")
+        self.fixture_commit("Actual Tasks "+git(ROOT,"rev-parse",ref))
 
     def cli(self, *args, expected_error=None, expected_status=None, interrupt_after_restore=False):
         # The parent harness intentionally suppresses all stderr on failure.
@@ -207,10 +212,24 @@ print('RESULT='+json.dumps(asyncio.run(run())))
                      'import {createRequire} from "node:module"; import {databaseConfig} from "./db-config.js"; import assert from "node:assert/strict"; const {Client}=createRequire(import.meta.resolve("pg-boss"))("pg"); const c=new Client({...databaseConfig(),database:process.argv[1]}); await assert.rejects(()=>c.connect()); await c.end();',
                      ident[0]["database"])
             print("PASS independent allocations, Registry routing and denied cross-DB access",flush=True)
-            # Update the actual package without changing tool identities.
-            readme=self.fixture/"README.md"
-            readme.write_text(readme.read_text()+"\nDisposable update fixture.\n")
-            self.fixture_commit("Compatible documentation update")
+            # Reuse a representative pre-update artifact and native session.
+            # The old release owns these files; Core currently requires the
+            # nested bind sources to exist before validating the candidate.
+            root=self.checkout/"addons"/name
+            old_job=self.call(target,records["list_jobs"])["jobs"][0]["id"]
+            session="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+            attempt=root/"state"/"artifacts"/old_job/"0"
+            attempt.mkdir(mode=0o700,parents=True)
+            events=json.dumps({"type":"thread.started","thread_id":session})+"\n"
+            (attempt/"events.jsonl").write_text(events)
+            home=root/"state"/"codexhome"
+            day=home/"sessions"/"2026"/"11"/"30"
+            day.mkdir(mode=0o700,parents=True)
+            (home/"archived_sessions").mkdir(mode=0o700,exist_ok=True)
+            native=json.dumps({"type":"session_meta","payload":{"id":session}})+"\n"
+            (day/("rollout-2026-11-30T12-30-00-"+session+".jsonl")).write_text(native)
+            (home/"auth.json").write_text("fixture-only-private")
+            self.fixture_revision("HEAD")
             self.cli("addon","update",name,"--safe-state")
             self.assertEqual(self.identity(name),ident)
             after={t["upstream_name"]:t for t in self.tools(target,name)}
@@ -218,6 +237,19 @@ print('RESULT='+json.dumps(asyncio.run(run())))
                 self.assertEqual(after[upstream]["id"],record["id"])
                 self.assertEqual(after[upstream]["public_name"],record["public_name"])
                 self.assertEqual(after[upstream]["grants"],["interactive"])
+            added=after["get_job_artifact"]
+            self.assertEqual(set(after),set(records)|{"get_job_artifact"})
+            self.assertEqual(added["status"],"review")
+            self.assertEqual(added["grants"],[])
+            args={"job_id":old_job,"artifact":"events"}
+            self.assertTrue(self.raw(target,added,args)["denied"])
+            self.assertTrue(self.approve(target,added["id"]))
+            self.assertTrue(self.raw(target,added,args,profile="unattended")["denied"])
+            self.assertEqual(self.call(target,added,args)["text"],events)
+            self.assertEqual(self.call(target,added,{**args,"artifact":"session"})["text"],native)
+            self.svc(name,"tasks","sh","-ec","test ! -e /codex; test ! -e /codex-sessions/auth.json; ! touch /artifacts/probe 2>/dev/null; ! touch /codex-sessions/probe 2>/dev/null")
+            records=after
+            print("PASS managed artifact update, existing files, isolated mounts and interactive grant",flush=True)
             print("PASS safe-state update, stable identity and Registry grants",flush=True)
             # Snapshot with enabled runtime, a claimed job and a queued job.
             # No model execution or real credentials; independent synthetic worker.
