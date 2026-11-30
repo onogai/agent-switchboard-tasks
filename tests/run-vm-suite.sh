@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CORE_PIN="2a259a5ddc53d831dd550622e0d3f8bd562541be"
+CORE_PIN="bc56ca01381004906203fda5f9535f048bd14c01"
 : "${TASKS_CORE_CHECKOUT:?Set TASKS_CORE_CHECKOUT to the clean accepted Core checkout}"
 : "${TASKS_EXPECTED_SHA:?Set TASKS_EXPECTED_SHA to the exact Tasks test commit}"
 : "${TASKS_LOG_DIR:?Set TASKS_LOG_DIR to a new directory outside both checkouts}"
@@ -63,15 +63,15 @@ stage(){
 unit(){
   git -C "$ROOT" archive HEAD | docker run --rm -i --platform linux/arm64 \
     --user "$(id -u):$(id -g)" -e HOME=/tmp node:22.16.0-bookworm-slim \
-    sh -ec 'mkdir /tmp/tasks; cd /tmp/tasks; tar xf -; npm ci --omit=dev --no-audit --no-fund; npm run check; npm test'
+    sh -ec 'mkdir /tmp/tasks; cd /tmp/tasks; tar xf -; npm ci --include=dev --no-audit --no-fund; npm run check; npm run build; npm test'
 }
 cd "$ROOT"
 stage unit unit
-if ! grep -Eq '^# pass ([6-9]|[1-9][0-9]+)$' "$LOG/unit.log" || ! grep -q '^# skipped 0$' "$LOG/unit.log"; then
+if ! grep -Eq '^# pass ([89]|[1-9][0-9]+)$' "$LOG/unit.log" || ! grep -q '^# skipped 0$' "$LOG/unit.log"; then
   echo 'unit mandatory test count/skip check failed' | tee -a "$LOG/results.log"; fail=1
 fi
 stage standalone bash "$ROOT/tests/standalone.sh"
-for expected in 'PASS restricted-role authentication failure' 'PASS standalone startup' 'PASS real lost claim_job acknowledgement' 'PASS real lost complete_job acknowledgement' 'PASS real lost fail_job acknowledgement' 'PASS real pg-boss 12.0.0 -> 12.40.0 schema 26 -> 48' 'PASS cross-database denial' 'PASS executor crash/restart/recreate after claim_job ambiguity' 'PASS executor crash/restart/recreate after complete_job ambiguity' 'PASS executor crash/restart/recreate after fail_job ambiguity' 'PASS explicit local Executor reapproval' 'PASS executor crash/restart after heartbeat ambiguity' 'PASS settlement DB backend disconnected before commit'; do
+for expected in 'PASS exact approved JavaScript MCP catalog' 'PASS compiled production images exclude test and development files' 'PASS restricted-role authentication failure' 'PASS standalone startup' 'PASS real lost claim_job acknowledgement' 'PASS real lost complete_job acknowledgement' 'PASS real lost fail_job acknowledgement' 'PASS real pg-boss 12.0.0 -> 12.40.0 schema 26 -> 48' 'PASS cross-database denial' 'PASS executor crash/restart/recreate after claim_job ambiguity' 'PASS executor crash/restart/recreate after complete_job ambiguity' 'PASS executor crash/restart/recreate after fail_job ambiguity' 'PASS explicit local Executor reapproval' 'PASS executor crash/restart after heartbeat ambiguity' 'PASS settlement DB backend disconnected before commit'; do
   if ! grep -Fq "$expected" "$LOG/standalone.log"; then echo "Missing mandatory evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
 done
 if empty_daemon; then
@@ -80,7 +80,7 @@ if empty_daemon; then
       echo "core-e2e-$i BLOCKED: residual Docker resources" | tee -a "$LOG/results.log"; fail=1; break
     fi
     stage "core-e2e-$i" python3 -B "$ROOT/tests/core-e2e.py"
-    for expected in 'PASS failed update, real snapshot restore' 'PASS independent external worker quiesced' 'PASS old external attempt rejected' 'PASS interrupted restore after mutation' 'PASS explicit post-restore approval' 'Ran 1 test'; do
+    for expected in 'PASS offline restore and explicit resume' 'PASS failed update, real snapshot restore' 'PASS independent external worker quiesced' 'PASS old external attempt rejected' 'PASS interrupted restore after mutation' 'PASS explicit post-restore approval' 'Ran 1 test'; do
       if ! grep -Fq "$expected" "$LOG/core-e2e-$i.log"; then echo "Missing core-e2e-$i evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
     done
   done

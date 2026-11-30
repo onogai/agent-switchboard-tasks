@@ -63,9 +63,17 @@ dc build
 # Git checkout used umask 077. No database or external credentials needed.
 for service in tasks tasksexecutor tasksrunner; do
   image="$COMPOSE_PROJECT_NAME-$service"
-  docker run --rm --user "$HOST_UID:$HOST_GID" --entrypoint node "$image" --check "$([[ "$service" == tasksrunner ]] && echo /app/runner-server.mjs || echo /app/server.mjs)"
+  docker run --rm --user "$HOST_UID:$HOST_GID" --entrypoint node "$image" --check "$([[ "$service" == tasksrunner ]] && echo /app/runner-server.js || echo /app/server.js)"
 done
 echo 'PASS non-root runtime source readability'
+# Inspect the actual default production stages, not merely test images.
+for dockerfile in Dockerfile Dockerfile.runner; do
+  prod="$COMPOSE_PROJECT_NAME-prod-$([[ "$dockerfile" == Dockerfile ]] && echo queue || echo runner)"
+  docker build --target runtime -f "$dockerfile" -t "$prod" .
+  docker run --rm --user "$HOST_UID:$HOST_GID" --entrypoint sh "$prod" -ec 'test ! -e /app/tests; test ! -e /app/smoke.js; test ! -e /app/fake-codex; test ! -d /app/node_modules/typescript; test ! -d /app/node_modules/@types/node; test -z "$(find /app -maxdepth 1 -name "*.ts" -print -quit)"; for f in /app/*.js; do node --check "$f"; done'
+  docker image rm "$prod" >/dev/null
+done
+echo 'PASS compiled production images exclude test and development files' 
 # Actual auth failure against the running restricted-role database. Keep both
 # credentials private and verify sanitized output.
 cp "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword" "$SWITCHBOARD_ADDON_STATE/valid-password"
@@ -73,7 +81,7 @@ openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
 # Detached run + Docker wait avoids a stuck Compose attach process on failure.
 fault_container="$COMPOSE_PROJECT_NAME-auth-probe"
 echo 'Checking wrong-password startup (bounded)'
-timeout --foreground -k 5s 30s docker compose -f compose.addon.yaml -f compose.ci.yaml run -d --no-deps --name "$fault_container" tasks node server.mjs </dev/null >/dev/null
+timeout --foreground -k 5s 30s docker compose -f compose.addon.yaml -f compose.ci.yaml run -d --no-deps --name "$fault_container" tasks node server.js </dev/null >/dev/null
 status="$(timeout --foreground -k 5s 30s docker wait "$fault_container" </dev/null)"
 docker logs "$fault_container" > "$SWITCHBOARD_ADDON_STATE/auth-failure.log" 2>&1
 if grep -Fq -f "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword" "$SWITCHBOARD_ADDON_STATE/auth-failure.log" || grep -Fq -f "$SWITCHBOARD_ADDON_STATE/valid-password" "$SWITCHBOARD_ADDON_STATE/auth-failure.log"; then
@@ -113,23 +121,23 @@ dc restart tasks
 wait_queue
 echo 'PASS queue recovery after startup outage'
 dc up -d --wait --wait-timeout 180
-dc exec -T tasks node gate-smoke.mjs
-dc exec -T tasks node queue-control.mjs enable
-dc exec -T tasks node smoke.mjs --fresh-queue
-dc exec -T tasksrunner node --check auth.mjs
+dc exec -T tasks node gate-smoke.js
+dc exec -T tasks node queue-control.js enable
+dc exec -T tasks node smoke.js --fresh-queue
+dc exec -T tasksrunner node --check auth.js
 dc exec -T tasksrunner codex --version
 dc exec -T tasksrunner codex exec --help >/dev/null
 # Legacy restored marker must not authorize execution.
 dc exec -T tasksrunner touch /codex/enable-executor
 dc restart tasksrunner
-dc exec -T tasksexecutor node runner-gate-smoke.mjs
+dc exec -T tasksexecutor node runner-gate-smoke.js
 dc exec -T tasksrunner touch /tmp/switchboard-tasks-runner-enabled
 wait_executor "$(dc ps -q tasksexecutor)"
-dc exec -T tasksexecutor node executor-control.mjs enable
-dc exec -T tasks node executor-smoke.mjs
+dc exec -T tasksexecutor node executor-control.js enable
+dc exec -T tasks node executor-smoke.js
 dc exec -T tasksrunner sh -c 'test "$(find /artifacts -name metadata.json | wc -l)" -eq 4'
 # Real DB outage while Codex is running. Wait for proof the child started.
-job="$(dc exec -T tasks node outage-job-smoke.mjs seed)"
+job="$(dc exec -T tasks node outage-job-smoke.js seed)"
 [[ "$job" =~ ^[0-9a-f-]{36}$ ]]
 for i in $(seq 1 30); do
   if grep -q thread.started "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/events.jsonl" 2>/dev/null; then break; fi
@@ -143,7 +151,7 @@ for i in $(seq 1 25); do
 done
 # Runner connection abort must cancel the synthetic process, not report clean success.
 python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["status"]=="failed" and "Cancelled" in m["summary"]' "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
-dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
+dc exec -T tasksexecutor node executor-control.js status | grep 'disabled'
 docker start "$db" >/dev/null
 for i in $(seq 1 60); do
   if dc exec -T tasks node -e 'fetch("http://127.0.0.1:8776/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null; then break; fi
@@ -153,40 +161,40 @@ dc kill -s SIGKILL tasksexecutor
 dc up -d --no-deps tasksexecutor
 wait_executor "$(dc ps -q tasksexecutor)"
 sleep 5
-dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
-dc exec -T tasks node outage-job-smoke.mjs recover "$job"
-dc exec -T tasks node queue-control.mjs status | grep 'enabled'
+dc exec -T tasksexecutor node executor-control.js status | grep 'disabled'
+dc exec -T tasks node outage-job-smoke.js recover "$job"
+dc exec -T tasks node queue-control.js status | grep 'enabled'
 dc exec -T tasksrunner test -f /tmp/switchboard-tasks-runner-enabled
 echo 'PASS executor crash/restart after heartbeat ambiguity with queue and runner enabled'
 test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
-dc exec -T tasksrunner node auth.mjs disable
-dc exec -T tasks node queue-control.mjs disable
-dc exec -T tasks node availability-smoke.mjs seed
+dc exec -T tasksrunner node auth.js disable
+dc exec -T tasks node queue-control.js disable
+dc exec -T tasks node availability-smoke.js seed
 docker stop "$db" >/dev/null
-dc exec -T tasks node availability-smoke.mjs down
+dc exec -T tasks node availability-smoke.js down
 docker start "$db" >/dev/null
-dc exec -T tasks node availability-smoke.mjs recover
+dc exec -T tasks node availability-smoke.js recover
 dc restart tasks
 wait_queue
 dc up -d --wait --wait-timeout 180
-dc exec -T tasks node gate-smoke.mjs
-dc exec -T tasks node availability-smoke.mjs recover
+dc exec -T tasks node gate-smoke.js
+dc exec -T tasks node availability-smoke.js recover
 echo 'PASS standalone startup, queue, executor, gate, idle outage and restart checks'
 
 # Deterministic lost acknowledgements after real queue commits. A proxy is
 # test-only, loopback-bound within an isolated one-off Executor container.
 # The production MCP server/runner/Executor code is unchanged.
 dc stop tasksexecutor
-dc exec -T tasks node queue-control.mjs enable
+dc exec -T tasks node queue-control.js enable
 dc exec -T tasksrunner touch /tmp/switchboard-tasks-runner-enabled
-ack(){ dc exec -T tasks node /app/tests/ack-smoke.mjs "$@"; }
+ack(){ dc exec -T tasks node /app/tests/ack-smoke.js "$@"; }
 for tool in claim_job complete_job fail_job; do
   job="$(ack seed "$tool")"
   [[ "$job" =~ ^[0-9a-f-]{36}$ ]]
   fault_container="$COMPOSE_PROJECT_NAME-fault-$tool"
-  dc run -d --no-deps --name "$fault_container" -e "TEST_DROP_TOOL=$tool" tasksexecutor node /app/tests/ack-proxy.mjs >/dev/null
+  dc run -d --no-deps --name "$fault_container" -e "TEST_DROP_TOOL=$tool" tasksexecutor node /app/tests/ack-proxy.js >/dev/null
   wait_executor "$fault_container"
-  docker exec "$fault_container" node executor-control.mjs enable
+  docker exec "$fault_container" node executor-control.js enable
   for i in $(seq 1 40); do
     if docker exec "$fault_container" test -f /tmp/dropped-ack 2>/dev/null && docker logs "$fault_container" 2>&1 | grep -q 'Executor paused: outcome uncertain'; then break; fi
     sleep 1
@@ -210,7 +218,7 @@ for tool in claim_job complete_job fail_job; do
   docker start "$fault_container" >/dev/null
   wait_executor "$fault_container"
   sleep 5
-  docker exec "$fault_container" node executor-control.mjs status | grep 'disabled'
+  docker exec "$fault_container" node executor-control.js status | grep 'disabled'
   ack check "$tool" "$job"
   ack check sentinel "$sentinel"
   test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
@@ -219,7 +227,7 @@ for tool in claim_job complete_job fail_job; do
   dc up -d --no-deps --force-recreate tasksexecutor
   wait_executor "$(dc ps -q tasksexecutor)"
   sleep 5
-  dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
+  dc exec -T tasksexecutor node executor-control.js status | grep 'disabled'
   ack check sentinel "$sentinel"
   test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
   dc stop tasksexecutor
@@ -235,7 +243,7 @@ echo 'Checking settlement interrupted before commit'
 job="$(ack seed precommit)"
 dc up -d --no-deps tasksexecutor
 wait_executor "$(dc ps -q tasksexecutor)"
-dc exec -T tasksexecutor node executor-control.mjs enable
+dc exec -T tasksexecutor node executor-control.js enable
 for i in $(seq 1 30); do
   if grep -q thread.started "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/events.jsonl" 2>/dev/null; then break; fi
   sleep 1
@@ -263,10 +271,10 @@ done
 [[ "$(sql "SELECT pg_terminate_backend($locker,5000)")" == t ]]
 wait "$locker_process" || true
 for i in $(seq 1 20); do
-  if dc exec -T tasksexecutor node executor-control.mjs status | grep -q 'disabled'; then break; fi
+  if dc exec -T tasksexecutor node executor-control.js status | grep -q 'disabled'; then break; fi
   sleep 1
 done
-dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
+dc exec -T tasksexecutor node executor-control.js status | grep 'disabled'
 ack check claim_job "$job"
 test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
 test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
@@ -284,7 +292,7 @@ dc up -d --no-deps tasksexecutor
 wait_executor "$(dc ps -q tasksexecutor)"
 sleep 5
 ack check sentinel "$sentinel"
-dc exec -T tasksexecutor node executor-control.mjs enable
+dc exec -T tasksexecutor node executor-control.js enable
 for i in $(seq 1 30); do
   if ack check complete_job "$sentinel" >/dev/null 2>&1; then break; fi
   sleep 1
@@ -292,9 +300,9 @@ done
 ack check complete_job "$sentinel"
 test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel/0/metadata.json"
 echo 'PASS explicit local Executor reapproval'
-dc exec -T tasksexecutor node executor-control.mjs disable
-dc exec -T tasksrunner node auth.mjs disable
-dc exec -T tasks node queue-control.mjs disable
+dc exec -T tasksexecutor node executor-control.js disable
+dc exec -T tasksrunner node auth.js disable
+dc exec -T tasks node queue-control.js disable
 
 # Actual historical package, separate restricted DB and credential. The
 # historical source version is a candidate; fail rather than fake a schema
@@ -311,13 +319,13 @@ openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
 } | docker exec -i -u postgres "$db" psql -Xq -v ON_ERROR_STOP=1 -U postgres >/dev/null 2>&1
 # The local fixture admin is only used to observe version and test isolation.
 version(){ docker exec -u postgres "$db" psql -XAt -U postgres -d "$SWITCHBOARD_POSTGRES_DB" -c 'SELECT version FROM pgboss.version'; }
-id="$(dc run --rm -T --no-deps tasks sh -ec 'npm install --prefix /tmp/historical --no-audit --no-fund pg-boss@12.0.0 >&2; node tests/schema-upgrade.mjs seed')"
+id="$(dc run --rm -T --no-deps tasks sh -ec 'npm install --prefix /tmp/historical --no-audit --no-fund pg-boss@12.0.0 >&2; node tests/schema-upgrade.js seed')"
 [[ "$id" =~ ^[0-9a-f-]{36}$ ]]
 before="$(version)"
-dc run --rm -T --no-deps tasks node tests/schema-upgrade.mjs upgrade "$id"
+dc run --rm -T --no-deps tasks node tests/schema-upgrade.js upgrade "$id"
 after="$(version)"
 [[ "$before" =~ ^[0-9]+$ && "$after" =~ ^[0-9]+$ && "$after" -gt "$before" ]]
 echo "PASS real pg-boss 12.0.0 -> 12.40.0 schema $before -> $after"
 # Use the application role and credentials to prove cross-database denial.
-dc run --rm -T --no-deps -e "CROSS_DB=$old_db" tasks node --input-type=module -e 'import {createRequire} from "node:module"; import {databaseConfig} from "./db-config.mjs"; import assert from "node:assert/strict"; const req=createRequire(import.meta.resolve("pg-boss")); const {Client}=req("pg"); const c=new Client({...databaseConfig(),database:process.env.CROSS_DB}); await assert.rejects(()=>c.connect(),e=>e.code==="28000"||e.code==="42501"); await c.end();'
+dc run --rm -T --no-deps -e "CROSS_DB=$old_db" tasks node --input-type=module -e 'import {createRequire} from "node:module"; import {databaseConfig} from "./db-config.js"; import assert from "node:assert/strict"; const req=createRequire(import.meta.resolve("pg-boss")); const {Client}=req("pg"); const c=new Client({...databaseConfig(),database:process.env.CROSS_DB}); await assert.rejects(()=>c.connect(),e=>e.code==="28000"||e.code==="42501"); await c.end();'
 echo 'PASS cross-database denial'

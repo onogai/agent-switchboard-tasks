@@ -1,19 +1,19 @@
 import express from 'express';
+import {requiredEnv,runnerRequestSchema as request} from './contracts.js';
 import { readFileSync } from 'node:fs';
-import {runnerGate,enabled as gateEnabled,disable} from './runtime-gate.mjs';
+import {runnerGate,enabled as gateEnabled,disable} from './runtime-gate.js';
 import { timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { z } from 'zod';
-import { runCodex } from './codex-runner.mjs';
+import { runCodex } from './codex-runner.js';
 const exec=promisify(execFile);
-const home=process.env.CODEX_HOME,artifacts=process.env.ARTIFACTS_DIR;
+const home=requiredEnv('CODEX_HOME'),artifacts=requiredEnv('ARTIFACTS_DIR');
 const binary=process.env.CODEX_BIN||'codex';
-const token=readFileSync(process.env.RUNNER_TOKEN_FILE,'utf8').trim();
+const token=readFileSync(requiredEnv('RUNNER_TOKEN_FILE'),'utf8').trim();
 if(!home||!artifacts||token.length<32)throw Error('Invalid runner configuration');
 disable(runnerGate);
 const enabled=()=>gateEnabled(runnerGate);
-let busy=false,active=null,stopping=false,loginUntil=0;
+let busy=false,active:AbortController|null=null,stopping=false,loginUntil=0;
 async function readiness(){
   if(stopping)return {ready:false,reason:'stopping'};
   if(busy)return {ready:false,reason:'busy'};
@@ -33,7 +33,6 @@ app.use((q,r,next)=>{
   next();
 });
 app.get('/ready',async(_q,r)=>r.json(await readiness()));
-const request=z.object({job:z.object({id:z.string().uuid(),retry_count:z.number().int().nonnegative(),data:z.record(z.unknown())}),deadline:z.number().int()});
 app.post('/run',express.json({limit:'1mb'}),async(q,r)=>{
   const parsed=request.safeParse(q.body);
   if(!parsed.success)return r.status(400).json({error:'Invalid request'});
@@ -48,7 +47,7 @@ app.post('/run',express.json({limit:'1mb'}),async(q,r)=>{
     const result=await runCodex({job,deadline,signal:controller.signal,binary,home,artifacts});
     if(!r.destroyed)r.json(result);
   }catch(e){
-    console.error('Runner attempt error:',e.message);
+    console.error('Runner attempt error:',e instanceof Error?e.message:'Unknown error');
     // Unknown state: do not claim a clean failure when artifacts or process state are uncertain.
     if(!r.destroyed)r.status(500).json({error:'Runner attempt state uncertain'});
   }finally{busy=false;active=null;}

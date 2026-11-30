@@ -1,11 +1,12 @@
+import {requiredEnv,mcpText,parseResponse,type Payload,type ToolName} from './contracts.js';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 const c=new Client({name:'active-outage-test',version:'1'});
-await c.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:8776/mcp'),{requestInit:{headers:{Authorization:'Bearer '+readFileSync(process.env.MCP_TOKEN_FILE,'utf8').trim()}}}));
-async function call(name,args={}){const r=await c.callTool({name,arguments:args},undefined,{timeout:10000});assert(!r.isError,r.content[0]?.text);return JSON.parse(r.content[0].text);}
+await c.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:8776/mcp'),{requestInit:{headers:{Authorization:'Bearer '+readFileSync(requiredEnv('MCP_TOKEN_FILE'),'utf8').trim()}}}));
+async function call<N extends ToolName>(name:N,args:Payload={}){const r=await c.callTool({name,arguments:args},undefined,{timeout:10000});assert(!r.isError,mcpText(r).text);return parseResponse(name,mcpText(r).text);}
 try{
   if(process.argv[2]==='seed'){
     const {id}=await call('create_job',{data:{instructions:'synthetic executor test hold during DB outage'},retry_limit:1,heartbeat_seconds:10,expire_in_seconds:30});
@@ -23,6 +24,6 @@ try{
       assert((await c.callTool({name,arguments:arguments_})).isError,'Stale attempt accepted: '+name);
     }
     await call('complete_job',{id,retry_count:1,result:{test:'reconciled without second runtime invocation'}});
-    assert.equal((await call('get_job',{id})).job.state,'completed');
+    assert.equal((await call('get_job',{id})).job?.state,'completed');
   }else throw Error('Unknown mode');
 }finally{await c.close();}

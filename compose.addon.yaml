@@ -42,7 +42,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    command: ["node", "executor.mjs"]
+    command: ["node", "executor.js"]
     init: true
     user: "${HOST_UID:?}:${HOST_GID:?}"
     restart: unless-stopped

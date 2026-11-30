@@ -1,3 +1,4 @@
+import {errorCode,eventSchema,finalResultSchema,savedSessionSchema,type RunnerRequest,type RunnerResult,type Usage} from './contracts.js';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync, existsSync } from 'node:fs';
@@ -7,14 +8,15 @@ import { fileURLToPath } from 'node:url';
 const schema = fileURLToPath(new URL('./result.schema.json',import.meta.url));
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_LOG=8*1024*1024;
-function atomic(path,value){
+function atomic(path:string,value:unknown){
   const tmp=path+'.tmp';
   writeFileSync(tmp,JSON.stringify(value,null,2)+'\n',{mode:0o600});
   renameSync(tmp,path);
 }
 
 // Runner contract: one provider invocation; no knowledge of the queue or MCP settlement.
-export async function runCodex({job,deadline,signal,binary='codex',home,artifacts}) {
+type RunOptions=RunnerRequest & {signal:AbortSignal,binary?:string,home:string,artifacts:string};
+export async function runCodex({job,deadline,signal,binary='codex',home,artifacts}:RunOptions):Promise<RunnerResult> {
   if (!uuid.test(job.id)||!Number.isInteger(job.retry_count)||job.retry_count<0) throw Error('Invalid attempt');
   const dir=join(artifacts,job.id,String(job.retry_count));
   mkdirSync(join(artifacts,job.id),{recursive:true,mode:0o700});
@@ -28,14 +30,14 @@ export async function runCodex({job,deadline,signal,binary='codex',home,artifact
   const sessionDir=join(home,'tasks2-sessions');
   mkdirSync(sessionDir,{recursive:true,mode:0o700});
   const sessionFile=sessionKey?join(sessionDir,createHash('sha256').update(sessionKey).digest('hex')+'.json'):null;
-  let resume=null;
+  let resume:string|null=null;
   if(sessionFile&&existsSync(sessionFile)){
-    const saved=JSON.parse(readFileSync(sessionFile,'utf8'));
+    const saved=savedSessionSchema.parse(JSON.parse(readFileSync(sessionFile,'utf8')));
     if(!uuid.test(saved.session_id))throw Error('Invalid saved session');
     resume=saved.session_id;
   }
-  let sessionId=resume,usage=null,turnComplete=false,turnFailed=false,reason=null;
-  const finish=(status,summary,exitCode=null)=>{
+  let sessionId:string|null=resume,usage:Usage|null=null,turnComplete=false,turnFailed=false,reason:string|null=null;
+  const finish=(status:RunnerResult['status'],summary:string,exitCode:number|null=null):RunnerResult=>{
     const result={status,summary,session_id:sessionId,usage,duration_ms:Date.now()-started,exit_code:exitCode,artifact_ref:job.id+'/'+job.retry_count};
     atomic(join(dir,'metadata.json'),result);
     return result;
@@ -48,9 +50,9 @@ export async function runCodex({job,deadline,signal,binary='codex',home,artifact
   const prompt=data.instructions+'\n\nExecution contract: report succeeded only after every required action and verification is complete; otherwise report failed and describe the blocker. Return the requested status/summary JSON. For Switchboard tool calls supporting _task_id, use '+job.id.replaceAll('-','')+'.';
   // Only fixed operator-controlled CLI options. Never interpolate a shell command.
   const child=spawn(binary,args,{cwd:'/tmp',env:{PATH:process.env.PATH,HOME:process.env.HOME,CODEX_HOME:home,LANG:'C.UTF-8'},stdio:['pipe','pipe','pipe'],detached:true});
-  let killTimer,timeout,logBytes=0,line='';
-  const kill=(sig)=>{if(child.pid)try{process.kill(-child.pid,sig);}catch(e){if(e.code!=='ESRCH')throw e;}};
-  const stop=(why)=>{
+  let killTimer:NodeJS.Timeout|undefined,timeout:NodeJS.Timeout,logBytes=0,line='';
+  const kill=(sig:NodeJS.Signals)=>{if(child.pid)try{process.kill(-child.pid,sig);}catch(e){if(errorCode(e)!=='ESRCH')throw e;}};
+  const stop=(why:string)=>{
     if(reason)return;
     reason=why;
     kill('SIGTERM');
@@ -59,15 +61,15 @@ export async function runCodex({job,deadline,signal,binary='codex',home,artifact
   const cancelled=()=>stop('Cancelled by executor');
   signal.addEventListener('abort',cancelled,{once:true});
   timeout=setTimeout(()=>stop('Execution deadline exceeded'),Math.max(1,deadline-Date.now()));
-  function parse(l){
+  function parse(l:string){
     try{
-      const e=JSON.parse(l);
-      if(e.type==='thread.started'&&uuid.test(e.thread_id))sessionId=e.thread_id;
+      const e=eventSchema.parse(JSON.parse(l));
+      if(e.type==='thread.started'&&e.thread_id&&uuid.test(e.thread_id))sessionId=e.thread_id;
       if(e.type==='turn.completed'){turnComplete=true;usage=e.usage??null;}
       if(e.type==='turn.failed')turnFailed=true;
     }catch{/* raw event is retained */}
   }
-  function write(path,chunk){
+  function write(path:string,chunk:Buffer){
     logBytes+=chunk.length;
     if(logBytes>MAX_LOG){stop('Artifact log limit exceeded');return false;}
     try{appendFileSync(path,chunk);return true;}
@@ -81,8 +83,8 @@ export async function runCodex({job,deadline,signal,binary='codex',home,artifact
   });
   child.stderr.on('data',chunk=>write(stderr,chunk));
   child.stdin.on('error',()=>{});
-  const exited=new Promise(resolve=>{
-    let spawnError=null;
+  const exited=new Promise<{code:number|null,exitSignal:NodeJS.Signals|null,spawnError:string|null}>(resolve=>{
+    let spawnError:string|null=null;
     child.once('error',e=>{spawnError=e.message;});
     child.once('close',(code,exitSignal)=>resolve({code,exitSignal,spawnError}));
   });
@@ -98,7 +100,7 @@ export async function runCodex({job,deadline,signal,binary='codex',home,artifact
   try{
     const raw=readFileSync(final,'utf8');
     if(Buffer.byteLength(raw)>1024*1024)throw Error('Final output too large');
-    answer=JSON.parse(raw);
+    answer=finalResultSchema.parse(JSON.parse(raw));
     if(!['succeeded','failed'].includes(answer.status)||typeof answer.summary!=='string'||!answer.summary.trim()||answer.summary.length>16000)throw Error('Invalid result');
   }catch{return finish('failed','Missing or invalid structured final result',code);}
   const result=finish(answer.status,answer.summary,code);
