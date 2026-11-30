@@ -48,10 +48,16 @@ export async function runCodex({job,deadline,signal,binary='codex',home,artifact
   if(typeof data.instructions!=='string'||!data.instructions.trim())return finish('failed','Missing data.instructions');
   if(signal.aborted||deadline<=Date.now())return finish('failed','Cancelled before runtime launch');
   const args=['--ask-for-approval','never','exec','--sandbox','read-only','--skip-git-repo-check','--json','--output-last-message',final,'--output-schema',schema,'--cd','/tmp'];
+  // Optional per-job MCP allowlist; never accept arbitrary CLI overrides.
+  if(data.enabled_tools!==undefined){
+    const tools=data.enabled_tools;
+    if(!Array.isArray(tools)||!tools.every(t=>typeof t==='string'&&/^[a-zA-Z0-9_.-]+$/.test(t)))return finish('failed','Invalid data.enabled_tools');
+    args.unshift('-c','mcp_servers.switchboard.enabled_tools='+JSON.stringify(tools));
+  }
   if(resume)args.push('resume',resume);
   args.push('-');
   const prompt=data.instructions+'\n\nExecution contract: report succeeded only after every required action and verification is complete; otherwise report failed and describe the blocker. Return the requested status/summary JSON. For Switchboard tool calls supporting _task_id, use '+job.id.replaceAll('-','')+'.';
-  // Only fixed operator-controlled CLI options. Never interpolate a shell command.
+  // Only fixed CLI options and the validated tool allowlist; no shell command.
   const child=spawn(binary,args,{cwd:'/tmp',env:{PATH:process.env.PATH,HOME:process.env.HOME,CODEX_HOME:home,LANG:'C.UTF-8'},stdio:['pipe','pipe','pipe'],detached:true});
   let killTimer:NodeJS.Timeout|undefined,timeout:NodeJS.Timeout,logBytes=0,line='';
   const kill=(sig:NodeJS.Signals)=>{if(child.pid)try{process.kill(-child.pid,sig);}catch(e){if(errorCode(e)!=='ESRCH')throw e;}};
