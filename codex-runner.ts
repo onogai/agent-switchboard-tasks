@@ -47,7 +47,7 @@ export async function runCodex({job,deadline,signal,binary='codex',home,artifact
   };
   if(typeof data.instructions!=='string'||!data.instructions.trim())return finish('failed','Missing data.instructions');
   if(signal.aborted||deadline<=Date.now())return finish('failed','Cancelled before runtime launch');
-  const args=['--ask-for-approval','never','exec','--sandbox','read-only','--skip-git-repo-check','--json','--output-last-message',final,'--output-schema',schema,'--cd','/tmp'];
+  const args=['--ask-for-approval','never','-c','mcp_servers.switchboard.default_tools_approval_mode="approve"','exec','--sandbox','read-only','--skip-git-repo-check','--json','--output-last-message',final,'--output-schema',schema,'--cd','/tmp'];
   // Optional per-job MCP allowlist; never accept arbitrary CLI overrides.
   if(data.enabled_tools!==undefined){
     const tools=data.enabled_tools;
