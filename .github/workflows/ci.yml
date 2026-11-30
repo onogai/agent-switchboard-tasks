@@ -17,26 +17,37 @@ jobs:
       - name: Prepare installer-like state
         run: |
           state="$RUNNER_TEMP/tasks2-state"
-          mkdir -p "$state/postgres" "$state/secrets"
-          chmod 700 "$state" "$state/postgres" "$state/secrets"
+          mkdir -p "$state/postgres" "$state/secrets" "$state/codexhome" "$state/artifacts"
+          chmod 700 "$state" "$state/postgres" "$state/secrets" "$state/codexhome" "$state/artifacts"
           umask 077
           openssl rand -hex 32 > "$state/secrets/pgpassword"
           openssl rand -hex 32 > "$state/secrets/mcptoken"
+          openssl rand -hex 32 > "$state/secrets/runnertoken"
           echo "SWITCHBOARD_ADDON_STATE=$state" >> "$GITHUB_ENV"
           echo "HOST_UID=$(id -u)" >> "$GITHUB_ENV"
           echo "HOST_GID=$(id -g)" >> "$GITHUB_ENV"
           docker network create "$SWITCHBOARD_ADDONS_NETWORK"
       - name: Validate compose
-        run: docker compose -f compose.addon.yaml config --quiet
+        run: docker compose -f compose.addon.yaml -f compose.ci.yaml config --quiet
       - name: Build and start
-        run: docker compose -f compose.addon.yaml up -d --build --wait --wait-timeout 180
+        run: docker compose -f compose.addon.yaml -f compose.ci.yaml up -d --build --wait --wait-timeout 180
       - name: Run MCP integration test
-        run: docker compose -f compose.addon.yaml exec -T tasks2 node smoke.mjs --fresh-queue
+        run: docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2 node smoke.mjs --fresh-queue
+      - name: Check real Codex CLI
+        run: |
+          docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2runner node --check auth.mjs
+          docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2runner codex --version
+          docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2runner codex exec --help
+      - name: Test executor and persistent session using synthetic Codex
+        run: |
+          docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2runner touch /codex/enable-executor
+          docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2 node executor-smoke.mjs
+          docker compose -f compose.addon.yaml -f compose.ci.yaml exec -T tasks2runner sh -c 'test "$(find /artifacts -name metadata.json | wc -l)" -eq 4'
       - name: Diagnostics
         if: failure()
-        run: docker compose -f compose.addon.yaml logs --tail=100
+        run: docker compose -f compose.addon.yaml -f compose.ci.yaml logs --tail=100
       - name: Cleanup
         if: always()
         run: |
-          docker compose -f compose.addon.yaml down || true
+          docker compose -f compose.addon.yaml -f compose.ci.yaml down || true
           docker network rm "$SWITCHBOARD_ADDONS_NETWORK" || true

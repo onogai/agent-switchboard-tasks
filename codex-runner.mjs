@@ -1,0 +1,107 @@
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const schema = fileURLToPath(new URL('./result.schema.json',import.meta.url));
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_LOG=8*1024*1024;
+function atomic(path,value){
+  const tmp=path+'.tmp';
+  writeFileSync(tmp,JSON.stringify(value,null,2)+'\n',{mode:0o600});
+  renameSync(tmp,path);
+}
+
+// Runner contract: one provider invocation; no knowledge of the queue or MCP settlement.
+export async function runCodex({job,deadline,signal,binary='codex',home,artifacts}) {
+  if (!uuid.test(job.id)||!Number.isInteger(job.retry_count)||job.retry_count<0) throw Error('Invalid attempt');
+  const dir=join(artifacts,job.id,String(job.retry_count));
+  mkdirSync(join(artifacts,job.id),{recursive:true,mode:0o700});
+  // Never overwrite/replay an attempt, even after a lost HTTP response.
+  mkdirSync(dir,{mode:0o700});
+  const events=join(dir,'events.jsonl'), stderr=join(dir,'stderr.log'), final=join(dir,'final.json');
+  writeFileSync(events,'',{mode:0o600});writeFileSync(stderr,'',{mode:0o600});
+  const started=Date.now();
+  const data=job.data;
+  const sessionKey=typeof data.task_id==='string'&&data.task_id.length<=256&&data.session_mode!=='fresh'?data.task_id:null;
+  const sessionDir=join(home,'tasks2-sessions');
+  mkdirSync(sessionDir,{recursive:true,mode:0o700});
+  const sessionFile=sessionKey?join(sessionDir,createHash('sha256').update(sessionKey).digest('hex')+'.json'):null;
+  let resume=null;
+  if(sessionFile&&existsSync(sessionFile)){
+    const saved=JSON.parse(readFileSync(sessionFile,'utf8'));
+    if(!uuid.test(saved.session_id))throw Error('Invalid saved session');
+    resume=saved.session_id;
+  }
+  let sessionId=resume,usage=null,turnComplete=false,turnFailed=false,reason=null;
+  const finish=(status,summary,exitCode=null)=>{
+    const result={status,summary,session_id:sessionId,usage,duration_ms:Date.now()-started,exit_code:exitCode,artifact_ref:job.id+'/'+job.retry_count};
+    atomic(join(dir,'metadata.json'),result);
+    return result;
+  };
+  if(typeof data.instructions!=='string'||!data.instructions.trim())return finish('failed','Missing data.instructions');
+  if(signal.aborted||deadline<=Date.now())return finish('failed','Cancelled before runtime launch');
+  const args=['--ask-for-approval','never','exec','--sandbox','read-only','--skip-git-repo-check','--json','--output-last-message',final,'--output-schema',schema,'--cd','/tmp'];
+  if(resume)args.push('resume',resume);
+  args.push('-');
+  const prompt=data.instructions+'\n\nExecution contract: report succeeded only after every required action and verification is complete; otherwise report failed and describe the blocker. Return the requested status/summary JSON. For Switchboard tool calls supporting _task_id, use '+job.id.replaceAll('-','')+'.';
+  // Only fixed operator-controlled CLI options. Never interpolate a shell command.
+  const child=spawn(binary,args,{cwd:'/tmp',env:{PATH:process.env.PATH,HOME:process.env.HOME,CODEX_HOME:home,LANG:'C.UTF-8'},stdio:['pipe','pipe','pipe'],detached:true});
+  let killTimer,timeout,logBytes=0,line='';
+  const kill=(sig)=>{if(child.pid)try{process.kill(-child.pid,sig);}catch(e){if(e.code!=='ESRCH')throw e;}};
+  const stop=(why)=>{
+    if(reason)return;
+    reason=why;
+    kill('SIGTERM');
+    killTimer=setTimeout(()=>kill('SIGKILL'),2000);
+  };
+  const cancelled=()=>stop('Cancelled by executor');
+  signal.addEventListener('abort',cancelled,{once:true});
+  timeout=setTimeout(()=>stop('Execution deadline exceeded'),Math.max(1,deadline-Date.now()));
+  function parse(l){
+    try{
+      const e=JSON.parse(l);
+      if(e.type==='thread.started'&&uuid.test(e.thread_id))sessionId=e.thread_id;
+      if(e.type==='turn.completed'){turnComplete=true;usage=e.usage??null;}
+      if(e.type==='turn.failed')turnFailed=true;
+    }catch{/* raw event is retained */}
+  }
+  function write(path,chunk){
+    logBytes+=chunk.length;
+    if(logBytes>MAX_LOG){stop('Artifact log limit exceeded');return false;}
+    try{appendFileSync(path,chunk);return true;}
+    catch{stop('Artifact write failed');return false;}
+  }
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data',chunk=>{
+    if(!write(events,Buffer.from(chunk)))return;
+    line+=chunk;
+    let n;while((n=line.indexOf('\n'))>=0){parse(line.slice(0,n));line=line.slice(n+1);}
+  });
+  child.stderr.on('data',chunk=>write(stderr,chunk));
+  child.stdin.on('error',()=>{});
+  const exited=new Promise(resolve=>{
+    let spawnError=null;
+    child.once('error',e=>{spawnError=e.message;});
+    child.once('close',(code,exitSignal)=>resolve({code,exitSignal,spawnError}));
+  });
+  child.stdin.end(prompt);
+  if(signal.aborted)cancelled();
+  const {code,exitSignal,spawnError}=await exited;
+  clearTimeout(timeout);signal.removeEventListener('abort',cancelled);
+  // If the CLI exited during cancellation, terminate any remaining child processes.
+  if(reason){kill('SIGKILL');}clearTimeout(killTimer);
+  if(line)parse(line);
+  if(reason||spawnError||code!==0||!turnComplete||turnFailed)return finish('failed',reason||spawnError||('Codex did not complete a turn (exit '+code+', signal '+exitSignal+')'),code);
+  let answer;
+  try{
+    const raw=readFileSync(final,'utf8');
+    if(Buffer.byteLength(raw)>1024*1024)throw Error('Final output too large');
+    answer=JSON.parse(raw);
+    if(!['succeeded','failed'].includes(answer.status)||typeof answer.summary!=='string'||!answer.summary.trim()||answer.summary.length>16000)throw Error('Invalid result');
+  }catch{return finish('failed','Missing or invalid structured final result',code);}
+  const result=finish(answer.status,answer.summary,code);
+  if(sessionFile&&sessionId&&answer.status==='succeeded')atomic(sessionFile,{session_id:sessionId});
+  return result;
+}
