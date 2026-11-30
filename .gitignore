@@ -7,3 +7,5 @@ codexhome/
 artifacts/
 **/auth.json
 **/.credentials.json
+
+dist/

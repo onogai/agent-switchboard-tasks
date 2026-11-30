@@ -41,6 +41,12 @@ class TasksE2E(harness.RealPostgresRegistryTests):
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(self.fixture, filter="data")
         self.fixture_commit("Actual Tasks " + git(ROOT, "rev-parse", "HEAD"))
+        # Production images exclude test code. Build an isolated helper image
+        # from the same immutable source; no production service uses this tag.
+        self.helper_image="tasks-e2e-helper:"+self.base.name.lower()
+        self.addCleanup(self.docker,"image","rm",self.helper_image)
+        self.docker("build","--target","test","-t",self.helper_image,str(self.fixture))
+        self.runner_gate_script=self.docker("run","--rm","--entrypoint","cat",self.helper_image,"/app/runner-gate-smoke.js")
         # Test-only trace exposes the static snapshot rejection reason without
         # modifying the accepted Core sources or printing frame locals.
         trace_dir=self.base/"snapshot-diagnostics"
@@ -167,7 +173,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
         records_by_target={}
         for target,name in self.targets:
             records=self.install_tasks(target,name)
-            self.svc(name,"tasks","node","queue-control.mjs","enable")
+            self.svc(name,"tasks","node","queue-control.js","enable")
             marker="private-fixture-"+target
             self.call(target,records["upsert_task"],{"key":marker,"cron":"0 0 1 1 *","data":{"marker":marker}})
             job=self.call(target,records["create_job"],{"data":{"marker":marker}})["id"]
@@ -180,7 +186,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.assertEqual(self.call(target,records["get_task"],{"key":marker})["task"]["key"],marker)
             self.assertEqual(ident,self.identity(name))
             records_by_target[target]=(name,records,ident,marker)
-            self.svc(name,"tasksexecutor","node","runner-gate-smoke.mjs")
+            self.svc(name,"tasksexecutor","node","--input-type=module","-e",self.runner_gate_script)
             print("PASS installation, restart, preserved identity and runner gate:",target,name,flush=True)
         self.assertNotEqual(records_by_target["portable"][2][0],records_by_target["production"][2][0])
         # Second instance on the same shared network; no cross-instance alias routing.
@@ -194,7 +200,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.assertIsNone(self.call(target,peer_records["get_task"],{"key":marker})["task"])
             self.assertEqual(self.call(target,records["get_task"],{"key":marker})["task"]["key"],marker)
             self.svc(peer,"tasks","node","--input-type=module","-e",
-                     'import {createRequire} from "node:module"; import {databaseConfig} from "./db-config.mjs"; import assert from "node:assert/strict"; const {Client}=createRequire(import.meta.resolve("pg-boss"))("pg"); const c=new Client({...databaseConfig(),database:process.argv[1]}); await assert.rejects(()=>c.connect()); await c.end();',
+                     'import {createRequire} from "node:module"; import {databaseConfig} from "./db-config.js"; import assert from "node:assert/strict"; const {Client}=createRequire(import.meta.resolve("pg-boss"))("pg"); const c=new Client({...databaseConfig(),database:process.argv[1]}); await assert.rejects(()=>c.connect()); await c.end();',
                      ident[0]["database"])
             print("PASS independent allocations, Registry routing and denied cross-DB access",flush=True)
             # Update the actual package without changing tool identities.
@@ -211,7 +217,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             print("PASS safe-state update, stable identity and Registry grants",flush=True)
             # Snapshot with enabled runtime, a claimed job and a queued job.
             # No model execution or real credentials; independent synthetic worker.
-            self.svc(name,"tasks","node","queue-control.mjs","enable")
+            self.svc(name,"tasks","node","queue-control.js","enable")
             # No real authentication is present in this disposable installation.
             # Claim the synthetic active attempt before enabling the runner marker.
             active=self.call(target,records["create_job"],{"data":{"marker":"active"},"priority":100,"retry_limit":1,"heartbeat_seconds":60,"expire_in_seconds":120})["id"]
@@ -219,7 +225,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             effects=self.base/"external-effects"
             effects.mkdir(mode=0o700)
             queue_id=self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+name,"--filter","label=com.docker.compose.service=tasks")
-            image=self.docker("inspect","-f","{{.Image}}",queue_id)
+            image=self.helper_image
             network=self.docker("inspect","-f","{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}",queue_id)
             worker="tasks-external-"+name
             self.docker("run","-d","--name",worker,"--network",network,"--user",str(os.getuid())+":"+str(os.getgid()),
@@ -227,7 +233,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
                         "--mount",f"type=bind,src={root/'state/secrets/mcptoken'},dst=/run/secrets/mcptoken,readonly",
                         "--mount",f"type=bind,src={effects},dst=/effects",
                         "-e","MCP_TOKEN_FILE=/run/secrets/mcptoken","-e",f"MCP_URL=http://addon-{name}:8776/mcp",
-                        "-e","TEST_JOB_ID="+active,image,"node","tests/external-worker.mjs")
+                        "-e","TEST_JOB_ID="+active,image,"node","tests/external-worker.js")
             try:
                 for _ in range(30):
                     if (effects/"attempt.json").is_file(): break
@@ -236,7 +242,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
                 self.assertEqual(old_attempt,{"id":active,"retry_count":0})
                 self.assertEqual((effects/"counter").read_text(),"effect\n")
                 self.assertEqual(self.call(target,records["get_job"],{"id":active})["job"]["state"],"active")
-                self.svc(name,"tasks","node","queue-control.mjs","disable")
+                self.svc(name,"tasks","node","queue-control.js","disable")
                 self.docker("stop","-t","2",worker)
                 self.assertEqual(self.docker("inspect","-f","{{.State.Running}}",worker),"false")
             finally:
@@ -244,12 +250,12 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             print("PASS independent external worker quiesced with persisted effect and abandoned attempt",flush=True)
             queued=self.call(target,records["create_job"],{"data":{"marker":"queued"}})["id"]
             self.svc(name,"tasksrunner","touch","/tmp/switchboard-tasks-runner-enabled","/codex/enable-executor")
-            self.svc(name,"tasksexecutor","node","executor-control.mjs","enable")
+            self.svc(name,"tasksexecutor","node","executor-control.js","enable")
             # Real production runner has no Codex login; confirm no work ran.
             self.assertEqual(self.svc(name,"tasksrunner","sh","-c","find /artifacts -name metadata.json | wc -l"),"0")
             # Deliberately remove an active MCP tool from a candidate. Core must
             # preserve the matching pre-update snapshot and stop writers.
-            app=self.fixture/"server.mjs"
+            app=self.fixture/"server.ts"
             original=app.read_text()
             candidate=original.replace("tool('get_job',","tool('get_job_removed_fixture',",1)
             self.assertNotEqual(candidate,original)
@@ -295,11 +301,11 @@ print('RESULT='+json.dumps(asyncio.run(run())))
                 self.assertTrue(self.raw(target,records["claim_job"])["error"])
                 time.sleep(1)
             self.assertTrue(self.raw(target,records["complete_job"],{"id":active,"retry_count":0})["error"])
-            self.svc(name,"tasksexecutor","node","runner-gate-smoke.mjs")
+            self.svc(name,"tasksexecutor","node","--input-type=module","-e",self.runner_gate_script)
             self.assertEqual(self.call(target,records["get_job"],{"id":queued})["job"]["state"],"created")
             self.assertIsNotNone(self.call(target,records["get_job"],{"id":active})["job"])
             self.assertEqual((effects/"counter").read_text(),"effect\n")
-            self.assertEqual(self.svc(name,"tasksexecutor","node","executor-control.mjs","status"),"Local executor: disabled")
+            self.assertEqual(self.svc(name,"tasksexecutor","node","executor-control.js","status"),"Local executor: disabled")
             self.assertEqual(self.svc(name,"tasksrunner","sh","-c","find /artifacts -name metadata.json | wc -l"),"0")
             self.svc(name,"tasksrunner","test","-f","/codex/enable-executor")
             print("PASS failed update, real snapshot restore, ignored historical opt-in and external claim fence",flush=True)
@@ -338,8 +344,8 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.assertFalse((root/"postgres-recovery.json").exists())
             self.assertTrue(self.raw(target,records["claim_job"])["error"])
             self.assertTrue(self.raw(target,records["complete_job"],old_attempt)["error"])
-            self.assertEqual(self.svc(name,"tasksexecutor","node","executor-control.mjs","status"),"Local executor: disabled")
-            self.svc(name,"tasksexecutor","node","runner-gate-smoke.mjs")
+            self.assertEqual(self.svc(name,"tasksexecutor","node","executor-control.js","status"),"Local executor: disabled")
+            self.svc(name,"tasksexecutor","node","--input-type=module","-e",self.runner_gate_script)
             print("PASS interrupted restore after mutation, retained material and recovery fence",flush=True)
             # Native expiry/retry while claims are disabled. Only then approve
             # an operator reconciliation claim, never replay the external effect.
@@ -351,7 +357,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             # Wait for the native retry delay before allowing a claim; otherwise
             # the unrelated queued job could be selected first.
             time.sleep(5)
-            self.svc(name,"tasks","node","queue-control.mjs","enable")
+            self.svc(name,"tasks","node","queue-control.js","enable")
             new_attempt=self.call(target,records["claim_job"])["job"]
             self.assertEqual(new_attempt["id"],active)
             self.assertEqual(new_attempt["retry_count"],1)
@@ -363,7 +369,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.assertEqual((effects/"counter").read_text(),"effect\n")
             print("PASS old external attempt rejected after native expiry/reclaim; reconciliation did not repeat persisted effect",flush=True)
             self.assertEqual(self.call(target,records["claim_job"])["job"]["id"],queued)
-            self.svc(name,"tasks","node","queue-control.mjs","disable")
+            self.svc(name,"tasks","node","queue-control.js","disable")
             print("PASS explicit post-restore approval",flush=True)
         finally:
             root=self.checkout/"addons"/peer

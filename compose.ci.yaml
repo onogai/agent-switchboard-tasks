@@ -1,4 +1,10 @@
 services:
+  tasks:
+    build:
+      target: test
+  tasksexecutor:
+    build:
+      target: test
   tasksrunner:
     build:
       target: test

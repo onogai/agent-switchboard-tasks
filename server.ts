@@ -1,22 +1,24 @@
-import express from 'express';
+import express,{type ErrorRequestHandler} from 'express';
+import {requiredEnv,attemptShape as attempt,payload,type Attempt,type Payload} from './contracts.js';
+import type {CommandResponse,SendOptions} from 'pg-boss';
 import { readFileSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 import { PgBoss } from 'pg-boss';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import {databaseConfig,safeError,QueueError} from './db-config.mjs';
-import {queueGate,enabled,disable} from './runtime-gate.mjs';
+import {databaseConfig,safeError,QueueError} from './db-config.js';
+import {queueGate,enabled,disable} from './runtime-gate.js';
 
-function secret(name) {
-  const value = readFileSync(process.env[name], 'utf8').trim();
+function secret(name:string) {
+  const value = readFileSync(requiredEnv(name), 'utf8').trim();
   if (value.length < 32) throw new Error('Missing or weak secret: '+name);
   return value;
 }
-const fatal=error=>{console.error('Tasks startup/runtime:',safeError(error));process.exit(1);};
+const fatal=(error:unknown):never=>{console.error('Tasks startup/runtime:',safeError(error));process.exit(1);};
 process.on('unhandledRejection',fatal);
 process.on('uncaughtException',fatal);
-let token,boss;
+let token:string,boss:PgBoss;
 const queue = 'tasks2'; // persisted identity; do not rename
 try{
   disable(queueGate);
@@ -30,8 +32,6 @@ try{
   });
 }catch(error){fatal(error);}
 const requireExecution=()=>{if(!enabled(queueGate))throw new QueueError('Queue execution disabled; operator approval required');};
-const attempt = { id: z.string().uuid(), retry_count: z.number().int().nonnegative() };
-const payload = z.record(z.unknown());
 const opts = {
   priority: z.number().int().min(0).max(100).default(0),
   retry_limit: z.number().int().min(0).max(10).default(1),
@@ -39,15 +39,15 @@ const opts = {
   expire_in_seconds: z.number().int().min(10).max(1209600).optional(),
   retention_seconds: z.number().int().min(1).max(1209600).optional()
 };
-const jobOptions = a => ({
+const jobOptions = (a:z.infer<z.ZodObject<typeof opts>>):SendOptions => ({
   priority: a.priority, retryLimit: a.retry_limit,
   ...(a.heartbeat_seconds === undefined ? {} : {heartbeatSeconds:a.heartbeat_seconds}),
   ...(a.expire_in_seconds === undefined ? {} : {expireInSeconds:a.expire_in_seconds}),
   ...(a.retention_seconds === undefined ? {} : {retentionSeconds:a.retention_seconds})
 });
-const reply = value => ({content:[{type:'text',text:JSON.stringify(value)}]});
+const reply = (value:unknown) => ({content:[{type:'text' as const,text:JSON.stringify(value)}]});
 const key = z.string().min(1).max(100);
-const settle = async (fn, a, data) => {
+const settle = async (fn:(name:string,id:{id:string,retryCount:number},data?:object)=>Promise<CommandResponse>, a:Attempt, data?:object) => {
   requireExecution();
   const result = await fn(queue, {id:a.id,retryCount:a.retry_count}, ...(data === undefined ? [] : [data]));
   if (result.affected !== 1) throw new QueueError('Attempt not accepted');
@@ -55,10 +55,10 @@ const settle = async (fn, a, data) => {
 };
 function createServer() {
   const s = new McpServer({name:'switchboard-tasks',version:'0.1.0'});
-  const tool = (name, description, inputSchema, readOnlyHint, fn) =>
-    s.registerTool(name,{description,inputSchema,annotations:{readOnlyHint,destructiveHint:!readOnlyHint}},async a=>{
-      try { return reply(await fn(a)); }
-      catch(e) { return {isError:true,content:[{type:'text',text:safeError(e)}]}; }
+  const tool = <S extends z.ZodRawShape>(name:string, description:string, inputSchema:S, readOnlyHint:boolean, fn:(a:z.infer<z.ZodObject<S>>)=>Promise<unknown>|unknown) =>
+    s.registerTool<z.ZodRawShape,z.ZodRawShape>(name,{description,inputSchema,annotations:{readOnlyHint,destructiveHint:!readOnlyHint}},async (a:unknown)=>{
+      try { return reply(await fn(z.object(inputSchema).parse(a))); }
+      catch(e) { return {isError:true,content:[{type:'text' as const,text:safeError(e)}]}; }
     });
   tool('create_job','Enqueue a standalone Job for execution by a worker.',{data:payload,...opts},false,async a=>{
     const id=await boss.send(queue,a.data,jobOptions(a));
@@ -77,10 +77,10 @@ function createServer() {
   tool('preview_task','Preview future occurrences without creating a schedule.',{cron:z.string().min(1),timezone:z.string().default('UTC'),count:z.number().int().min(1).max(20).default(5)},true,async a=>({occurrences:boss.previewSchedule(a.cron,{tz:a.timezone,count:a.count})}));
   tool('claim_job','Claim one ready job; retain id and retry_count for all outcome calls.',{},false,async()=>{
     requireExecution();
-    const [j]=await boss.fetch(queue,{batchSize:1,includeMetadata:true});
+    const [j]=await boss.fetch<Payload>(queue,{batchSize:1,includeMetadata:true});
     return {job:j?{id:j.id,retry_count:j.retryCount,data:j.data,priority:j.priority,heartbeat_seconds:j.heartbeatSeconds,started_on:j.startedOn,expire_in_seconds:j.expireInSeconds}:null};
   });
-  tool('heartbeat_job','Renew heartbeat for exact attempt, not absolute execution timeout.',attempt,false,a=>settle(boss.touch.bind(boss),a));
+  tool('heartbeat_job','Renew heartbeat for exact attempt, not absolute execution timeout.',attempt,false,a=>settle((name,id)=>boss.touch(name,id),a));
   tool('complete_job','Complete exact attempt with structured result.',{...attempt,result:payload.default({})},false,a=>settle(boss.complete.bind(boss),a,a.result));
   tool('fail_job','Fail exact attempt, subject to retry policy.',{...attempt,error:z.string().min(1)},false,a=>settle(boss.fail.bind(boss),a,{error:a.error}));
   tool('get_job','Read stored job metadata and result.',{id:z.string().uuid()},true,async a=>({job:await boss.getJobById(queue,a.id)}));
@@ -109,7 +109,8 @@ app.post('/mcp',express.json({limit:'1mb'}),async(req,res)=>{
   catch(e){console.error('MCP:',safeError(e));if(!res.headersSent)res.status(500).json({jsonrpc:'2.0',id:null,error:{code:-32603,message:'Internal error'}});}
 });
 app.all('/mcp',(_req,res)=>res.status(405).end());
-app.use((error,_req,res,_next)=>{console.error('MCP request rejected');if(!res.headersSent)res.status(400).json({error:'Invalid request'});});
+const rejectRequest:ErrorRequestHandler=(_error,_req,res,_next)=>{console.error('MCP request rejected');if(!res.headersSent)res.status(400).json({error:'Invalid request'});};
+app.use(rejectRequest);
 const http=app.listen(8776,'0.0.0.0',()=>console.log('Tasks MCP ready; execution disabled'));
 async function stop(){
   if(stopping)return;

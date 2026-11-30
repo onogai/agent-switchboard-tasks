@@ -63,15 +63,15 @@ stage(){
 unit(){
   git -C "$ROOT" archive HEAD | docker run --rm -i --platform linux/arm64 \
     --user "$(id -u):$(id -g)" -e HOME=/tmp node:22.16.0-bookworm-slim \
-    sh -ec 'mkdir /tmp/tasks; cd /tmp/tasks; tar xf -; npm ci --omit=dev --no-audit --no-fund; npm run check; npm test'
+    sh -ec 'mkdir /tmp/tasks; cd /tmp/tasks; tar xf -; npm ci --include=dev --no-audit --no-fund; npm run check; npm run build; npm test'
 }
 cd "$ROOT"
 stage unit unit
-if ! grep -Eq '^# pass ([6-9]|[1-9][0-9]+)$' "$LOG/unit.log" || ! grep -q '^# skipped 0$' "$LOG/unit.log"; then
+if ! grep -Eq '^# pass ([89]|[1-9][0-9]+)$' "$LOG/unit.log" || ! grep -q '^# skipped 0$' "$LOG/unit.log"; then
   echo 'unit mandatory test count/skip check failed' | tee -a "$LOG/results.log"; fail=1
 fi
 stage standalone bash "$ROOT/tests/standalone.sh"
-for expected in 'PASS restricted-role authentication failure' 'PASS standalone startup' 'PASS real lost claim_job acknowledgement' 'PASS real lost complete_job acknowledgement' 'PASS real lost fail_job acknowledgement' 'PASS real pg-boss 12.0.0 -> 12.40.0 schema 26 -> 48' 'PASS cross-database denial' 'PASS executor crash/restart/recreate after claim_job ambiguity' 'PASS executor crash/restart/recreate after complete_job ambiguity' 'PASS executor crash/restart/recreate after fail_job ambiguity' 'PASS explicit local Executor reapproval' 'PASS executor crash/restart after heartbeat ambiguity' 'PASS settlement DB backend disconnected before commit'; do
+for expected in 'PASS exact approved JavaScript MCP catalog' 'PASS compiled production images exclude test and development files' 'PASS restricted-role authentication failure' 'PASS standalone startup' 'PASS real lost claim_job acknowledgement' 'PASS real lost complete_job acknowledgement' 'PASS real lost fail_job acknowledgement' 'PASS real pg-boss 12.0.0 -> 12.40.0 schema 26 -> 48' 'PASS cross-database denial' 'PASS executor crash/restart/recreate after claim_job ambiguity' 'PASS executor crash/restart/recreate after complete_job ambiguity' 'PASS executor crash/restart/recreate after fail_job ambiguity' 'PASS explicit local Executor reapproval' 'PASS executor crash/restart after heartbeat ambiguity' 'PASS settlement DB backend disconnected before commit'; do
   if ! grep -Fq "$expected" "$LOG/standalone.log"; then echo "Missing mandatory evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
 done
 if empty_daemon; then

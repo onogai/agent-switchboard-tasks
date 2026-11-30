@@ -1,10 +1,26 @@
-FROM node:22.16.0-bookworm-slim
+FROM node:22.16.0-bookworm-slim AS build
+WORKDIR /src
+COPY --chmod=0644 package.json package-lock.json tsconfig.json ./
+RUN npm ci --include=dev --no-audit --no-fund
+COPY --chmod=0644 *.ts result.schema.json ./
+COPY --chmod=0644 tests/*.ts tests/mcp-catalog.json ./tests/
+RUN npm run build
+
+FROM node:22.16.0-bookworm-slim AS runtime-base
 WORKDIR /app
 COPY --chmod=0644 package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY --chmod=0644 server.mjs smoke.mjs executor.mjs executor-control.mjs executor-smoke.mjs db-config.mjs runtime-gate.mjs queue-control.mjs gate-smoke.mjs availability-smoke.mjs runner-gate-smoke.mjs outage-job-smoke.mjs ./
-COPY --chmod=0644 tests/schema-upgrade.mjs tests/ack-proxy.mjs tests/ack-smoke.mjs tests/external-worker.mjs ./tests/
-RUN chmod 0755 /app /app/tests
+COPY --from=build --chmod=0644 /src/dist/server.js /src/dist/executor.js /src/dist/executor-control.js /src/dist/contracts.js /src/dist/db-config.js /src/dist/runtime-gate.js /src/dist/queue-control.js ./
+RUN chmod 0755 /app
 USER 10001:10001
 EXPOSE 8776
-CMD ["node","server.mjs"]
+CMD ["node","server.js"]
+
+FROM runtime-base AS test
+COPY --from=build --chmod=0644 /src/dist/*-smoke.js /src/dist/smoke.js ./
+COPY --from=build --chmod=0644 /src/dist/tests/schema-upgrade.js /src/dist/tests/ack-proxy.js /src/dist/tests/ack-smoke.js /src/dist/tests/external-worker.js /src/dist/tests/mcp-catalog.json ./tests/
+USER root
+RUN chmod 0755 /app/tests
+USER 10001:10001
+
+FROM runtime-base AS runtime

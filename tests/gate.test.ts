@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {enabled,enable,disable,queueGate,runnerGate} from '../runtime-gate.mjs';
+import {enabled,enable,disable,queueGate,runnerGate} from '../runtime-gate.js';
 test('runtime gates independent of restored Codex marker',()=>{
   const dir=mkdtempSync(join(tmpdir(),'tasks-gate-test-'));
   try{

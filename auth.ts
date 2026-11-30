@@ -1,7 +1,7 @@
 // Operator-only interactive helper; callback codes never appear in command arguments.
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline/promises';
-import {runnerGate,enabled,enable,disable} from './runtime-gate.mjs';
+import {runnerGate,enabled,enable,disable} from './runtime-gate.js';
 import {Writable} from 'node:stream';
 
 const [action,url,...rest]=process.argv.slice(2);
@@ -9,22 +9,21 @@ const home=process.env.CODEX_HOME;
 if(!home||rest.length)throw Error('Invalid arguments or missing CODEX_HOME');
 const flag=runnerGate;
 const binary='codex';
-function cli(args){
-  return new Promise((resolve,reject)=>{
+function cli(args:string[]):Promise<number>{
+  return new Promise<number>((resolve,reject)=>{
     const p=spawn(binary,args,{stdio:'inherit'});
     p.once('error',reject);p.once('close',code=>resolve(code??1));
   });
 }
-async function oauth(args){
+async function oauth(args:string[]):Promise<number>{
   if(!process.stdin.isTTY)throw Error('Run with an interactive terminal (docker exec -it)');
   const p=spawn(binary,args,{stdio:['ignore','pipe','pipe']});
   const abort=new AbortController();
   let muted=false;
-  const output=new Writable({write(chunk,_encoding,done){if(!muted)process.stdout.write(chunk);done();}});
-  output.isTTY=true;output.columns=process.stdout.columns||80;
+  const output=Object.assign(new Writable({write(chunk,_encoding,done){if(!muted)process.stdout.write(chunk);done();}}),{isTTY:true,columns:process.stdout.columns||80});
   const rl=createInterface({input:process.stdin,output,terminal:true,historySize:0});
-  let seen=new Set(), pending=Promise.resolve(), closed=false;
-  const onLine=line=>{
+  let seen=new Set<string>(), pending=Promise.resolve(), closed=false;
+  const onLine=(line:string)=>{
     // OAuth client prints a URL with redirect_uri and state. Use the exact listener
     // for this attempt instead of relying on a fixed port.
     const candidate=line.trim();
@@ -55,7 +54,7 @@ async function oauth(args){
           if(response.ok||response.status>=300&&response.status<400)return;
         }catch{console.error('Callback listener unavailable. Check that authorization is still running.');}
       }
-    }).catch(e=>{if(!closed){console.error('OAuth callback helper failed:',e.name);p.kill('SIGTERM');}});
+    }).catch(e=>{if(!closed){console.error('OAuth callback helper failed:',e instanceof Error?e.name:'Error');p.kill('SIGTERM');}});
   };
   for(const stream of [p.stdout,p.stderr]){
     let buffered='';
@@ -68,7 +67,7 @@ async function oauth(args){
   const stop=()=>p.kill('SIGTERM');
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
   rl.on('SIGINT',stop);
-  try{return await new Promise((resolve,reject)=>{p.once('error',reject);p.once('close',code=>resolve(code??1));});}
+  try{return await new Promise<number>((resolve,reject)=>{p.once('error',reject);p.once('close',code=>resolve(code??1));});}
   finally{closed=true;abort.abort();rl.close();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);}
 }
 let code=0;
@@ -83,6 +82,6 @@ switch(action){
     code=await cli(['login','status']);if(code===0){enable(flag);console.log('Automatic executor enabled');}break;
   case 'disable':
     disable(flag);console.log('Automatic executor disabled; active execution may finish');break;
-  default: console.error('Usage: node auth.mjs codex | mcp [HTTPS_URL] | status | enable | disable');code=2;
+  default: console.error('Usage: node auth.js codex | mcp [HTTPS_URL] | status | enable | disable');code=2;
 }
 process.exitCode=code;

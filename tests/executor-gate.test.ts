@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {queueGate,runnerGate,executorGate,enable,disable,enabled} from '../runtime-gate.mjs';
+import {queueGate,runnerGate,executorGate,enable,disable,enabled} from '../runtime-gate.js';
 test('Executor activation is independent from queue and runner, and fail-closed',()=>{
   assert.equal(new Set([queueGate,runnerGate,executorGate]).size,3);
   assert.match(executorGate,/^\/tmp\//);

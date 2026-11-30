@@ -27,7 +27,7 @@ Current Tasks rules contain application-specific timing windows, merge_next, sta
 
 ## Testing
 
-See [verification and recovery](docs/shared-postgres-consumer-verification.md). Run only against disposable queues. Standalone PostgreSQL/pg-boss tests have passed, including historical schema migration; the npm lockfile is committed. Final clean-image CI and private Core E2E are release gates.
+See [verification and recovery](docs/shared-postgres-consumer-verification.md). Run only against disposable queues. Standalone PostgreSQL/pg-boss tests have passed, including historical schema migration; the npm lockfile is committed. Final clean-image CI and private Core E2E are release gates. TypeScript sources compile to ESM JavaScript; use `npm ci --include=dev`, `npm run check`, `npm run build`, `npm test`. Container commands now use `.js` instead of `.mjs`; production images contain compiled runtime modules only.
 
 ## Local executor
 
@@ -45,17 +45,17 @@ Artifacts: private `artifacts/<job UUID>/<retry_count>/` contains events.jsonl, 
 
 Run these inside the runner container (use `docker exec -it <runner>` or the managed compose equivalent):
 ```sh
-node auth.mjs codex
-node auth.mjs mcp https://YOUR-SWITCHBOARD/mcp/unattended/
-node auth.mjs status
-node auth.mjs enable # only after approving queue execution
-# In the separate Executor container: node executor-control.mjs enable
+node auth.js codex
+node auth.js mcp https://YOUR-SWITCHBOARD/mcp/unattended/
+node auth.js status
+node auth.js enable # only after approving queue execution
+# In the separate Executor container: node executor-control.js enable
 ```
 
-For MCP OAuth, open the printed authorization URL in a local browser and paste the final localhost redirect into the same terminal. The helper validates the listener origin and OAuth state, forwards the callback internally, and keeps the CLI login process alive. Do not paste authorization codes into chat. Use `node auth.mjs mcp` to reauthorize the configured server. Configure `enabled_tools` and server-side grants before enabling automatic claims. `node auth.mjs disable` pauses future automatic claims; authenticated manual runner requests also require the runtime runner gate. The helper is not a UI, and real OAuth callback testing remains to be done.
+For MCP OAuth, open the printed authorization URL in a local browser and paste the final localhost redirect into the same terminal. The helper validates the listener origin and OAuth state, forwards the callback internally, and keeps the CLI login process alive. Do not paste authorization codes into chat. Use `node auth.js mcp` to reauthorize the configured server. Configure `enabled_tools` and server-side grants before enabling automatic claims. `node auth.js disable` pauses future automatic claims; authenticated manual runner requests also require the runtime runner gate. The helper is not a UI, and real OAuth callback testing remains to be done.
 
 Scheduled Tasks are native pg-boss schedules, with a stable `data.task_id` defaulting to their key. Each generated Job is an independent execution instance. `claim_job` returns `{job: ...}`, while `list_tasks` returns `{tasks: [...]}`. No additional task-definition table or legacy compatibility aliases.
 
 ### Explicit runtime approval and restore
 
-Use the verified owned Tasks queue container: `node queue-control.mjs status`, `node queue-control.mjs enable`, or `node queue-control.mjs disable`. Enable the queue only after reconciliation; then separately use `node auth.mjs enable` inside the runner and `node executor-control.mjs enable` inside the Executor for local automatic execution. Queue, runner and Executor startup reset their own temporary gates; archived Codex enable markers are ignored. A local Executor with an ambiguous claim, heartbeat or settlement clears its local activation gate; after reconciliation explicitly run `node executor-control.mjs enable` in the owned Executor container. Restart or recreate never authorizes work. `disable` stops new local claims but does not cancel an active attempt. Native scheduling/supervision remains active when the queue process is running, including after restore, but claims and settlements are fenced. See the recovery release blocker and procedure in the verification document. Do not restore production data under the development baseline.
+Use the verified owned Tasks queue container: `node queue-control.js status`, `node queue-control.js enable`, or `node queue-control.js disable`. Enable the queue only after reconciliation; then separately use `node auth.js enable` inside the runner and `node executor-control.js enable` inside the Executor for local automatic execution. Queue, runner and Executor startup reset their own temporary gates; archived Codex enable markers are ignored. A local Executor with an ambiguous claim, heartbeat or settlement clears its local activation gate; after reconciliation explicitly run `node executor-control.js enable` in the owned Executor container. Restart or recreate never authorizes work. `disable` stops new local claims but does not cancel an active attempt. Native scheduling/supervision remains active when the queue process is running, including after restore, but claims and settlements are fenced. See the recovery release blocker and procedure in the verification document. Do not restore production data under the development baseline.
