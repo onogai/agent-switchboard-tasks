@@ -78,22 +78,23 @@ for dockerfile in Dockerfile Dockerfile.runner; do
     # Exercise the pinned real Codex configuration resolver, without account
     # credentials, network, model turns or a fake implementation of TOML merge.
     docker run --rm -i --network none --user "$HOST_UID:$HOST_GID" \
-      --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+      --read-only --tmpfs /tmp --tmpfs "/codex:mode=0700,uid=$HOST_UID,gid=$HOST_GID" --cap-drop ALL --security-opt no-new-privileges:true \
       --security-opt apparmor=codex-security-container --security-opt "seccomp=$PWD/sandbox/codex-security-seccomp.json" \
       -e HOME=/tmp --entrypoint node "$prod" --input-type=module <<'JS'
 import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {buildCodexToolOverrides,preflightNativeAppPolicy} from '/app/codex-tool-overrides.js';
-const home=mkdtempSync(join(tmpdir(),'apps-policy-'));
+const home=mkdtempSync('/codex/apps-policy-');
 const config=join(home,'config.toml');
+// Provide a syntactically valid, disabled transport; the probe never invokes it.
+const writeConfig=body=>writeFileSync(config,'[mcp_servers.switchboard]\ncommand="/bin/true"\nenabled=false\n'+body);
 const app='connector_947e0d954944416db111db556030eea6';
 const probe=()=>preflightNativeAppPolicy({binary:'codex',home,cwd:home,deadline:Date.now()+20000,
   signal:new AbortController().signal,overrides:buildCodexToolOverrides(['codex_apps.google_calendar.search_events'])});
 try{
-  writeFileSync(config,'[features]\napps=false\n');
+  writeConfig('[features]\napps=false\n');
   try{await probe();}catch(error){
     // Fixture has no credentials; show startup diagnostics only in this test.
     const diagnostic=spawnSync('codex',[...buildCodexToolOverrides(['codex_apps.google_calendar.search_events']),'app-server'],{
@@ -103,13 +104,13 @@ try{
     console.error('Fixture Codex startup:',diagnostic.status,diagnostic.signal,diagnostic.stderr);
     throw error;
   }
-  writeFileSync(config,'[apps.connector_other]\nenabled=true\n');
+  writeConfig('[apps.connector_other]\nenabled=true\n');
   await assert.rejects(probe,/Conflicting native App/);
-  writeFileSync(config,'[apps.'+app+'.tools.create_event]\nenabled=true\n');
+  writeConfig('[apps.'+app+'.tools.create_event]\nenabled=true\n');
   await assert.rejects(probe,/Conflicting Calendar tool/);
-  writeFileSync(config,'[apps.'+app+'.tools.read_event]\nenabled=true\n');
+  writeConfig('[apps.'+app+'.tools.read_event]\nenabled=true\n');
   await assert.rejects(probe,/Conflicting Calendar tool/);
-  writeFileSync(config,'[apps.'+app+'.tools.create_event]\nenabled=false\n');
+  writeConfig('[apps.'+app+'.tools.create_event]\nenabled=false\n');
   await probe();
   console.log('PASS actual Codex merged Apps policy and conflict rejection');
 }finally{rmSync(home,{recursive:true,force:true});}
