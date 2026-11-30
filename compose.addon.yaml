@@ -7,6 +7,7 @@ services:
     restart: unless-stopped
     environment:
       HOME: /tmp
+      TASKS_RECOVERY_SCRIPT: "${SWITCHBOARD_ADDON_STATE:?}/../source/recover.sh"
       PGHOST: "${SWITCHBOARD_POSTGRES_HOST:?}"
       PGPORT: "${SWITCHBOARD_POSTGRES_PORT:?}"
       PGDATABASE: "${SWITCHBOARD_POSTGRES_DB:?}"
@@ -15,6 +16,15 @@ services:
       MCP_TOKEN_FILE: /run/secrets/mcptoken
       WORKER_TOKEN_FILE: /run/secrets/workertoken
     volumes:
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/runtime"
+        target: /runtime
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/../lifecycle"
+        target: /lifecycle
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/pgpassword"
         target: /run/secrets/pgpassword
@@ -67,11 +77,21 @@ services:
         condition: service_healthy
     environment:
       HOME: /tmp
+      TASKS_RECOVERY_SCRIPT: "${SWITCHBOARD_ADDON_STATE:?}/../source/recover.sh"
       CODEX_HOME: /codex
       ARTIFACTS_DIR: /artifacts
       WORKER_URL: "http://addon-${SWITCHBOARD_ADDON_INSTANCE}:8776/worker"
       WORKER_TOKEN_FILE: /run/secrets/workertoken
     volumes:
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/runtime"
+        target: /runtime
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/../lifecycle"
+        target: /lifecycle
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/codexhome"
         target: /codex

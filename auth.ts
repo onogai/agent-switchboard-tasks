@@ -1,7 +1,7 @@
 // Operator-only interactive helper; callback codes never appear in command arguments.
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline/promises';
-import {executorGate,enabled,enable,disable} from './runtime-gate.js';
+import {executorGate,enable,disable,workerBlock} from './runtime-gate.js';
 import {Writable} from 'node:stream';
 
 const [action,url,...rest]=process.argv.slice(2);
@@ -77,9 +77,9 @@ switch(action){
     if(url){const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password||u.hash||u.search)throw Error('Use a credential-free HTTPS endpoint');}
     code=await oauth(url?['mcp','add','switchboard','--url',url]:['mcp','login','switchboard']);break;
   case 'status':
-    code=await cli(['login','status']);await cli(['mcp','list']);console.log('Automatic executor:',enabled(flag)?'enabled':'disabled');break;
+    code=await cli(['login','status']);await cli(['mcp','list']);console.log('Automatic executor:',workerBlock()||'enabled');break;
   case 'enable':
-    code=await cli(['login','status']);if(code===0){enable(flag);console.log('Automatic executor enabled');}break;
+    enable(flag);console.log('Automatic executor:',workerBlock()||'enabled');break;
   case 'disable':
     disable(flag);console.log('Automatic executor disabled; active execution may finish');break;
   default: console.error('Usage: node auth.js codex | mcp [HTTPS_URL] | status | enable | disable');code=2;

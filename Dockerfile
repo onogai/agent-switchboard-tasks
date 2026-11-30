@@ -11,7 +11,7 @@ WORKDIR /app
 COPY --chmod=0644 package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY --from=build --chmod=0644 /src/dist/server.js /src/dist/job-artifacts.js /src/dist/contracts.js /src/dist/db-config.js /src/dist/runtime-gate.js /src/dist/queue-control.js ./
-RUN chmod 0755 /app
+RUN chmod 0755 /app && command -v flock
 USER 10001:10001
 EXPOSE 8776
 CMD ["node","server.js"]
