@@ -115,6 +115,7 @@ dc exec -T tasksrunner touch /codex/enable-executor
 dc restart tasksrunner
 dc exec -T tasksexecutor node runner-gate-smoke.mjs
 dc exec -T tasksrunner touch /tmp/switchboard-tasks-runner-enabled
+dc exec -T tasksexecutor node executor-control.mjs enable
 dc exec -T tasks node executor-smoke.mjs
 dc exec -T tasksrunner sh -c 'test "$(find /artifacts -name metadata.json | wc -l)" -eq 4'
 # Real DB outage while Codex is running. Wait for proof the child started.
@@ -133,11 +134,14 @@ done
 # Runner connection abort must cancel the synthetic process, not report clean success.
 python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["status"]=="failed" and "Cancelled" in m["summary"]' "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
 dc exec -T tasksrunner node auth.mjs disable
+dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
 docker start "$db" >/dev/null
 for i in $(seq 1 60); do
   if dc exec -T tasks node -e 'fetch("http://127.0.0.1:8776/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null; then break; fi
   sleep 1
 done
+dc restart tasksexecutor
+dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
 dc exec -T tasks node outage-job-smoke.mjs recover "$job"
 test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
 dc exec -T tasksrunner node auth.mjs disable
@@ -166,6 +170,12 @@ for tool in claim_job complete_job fail_job; do
   [[ "$job" =~ ^[0-9a-f-]{36}$ ]]
   fault_container="$COMPOSE_PROJECT_NAME-fault-$tool"
   dc run -d --no-deps --name "$fault_container" -e "TEST_DROP_TOOL=$tool" tasksexecutor node /app/tests/ack-proxy.mjs >/dev/null
+  for i in $(seq 1 30); do
+    if docker logs "$fault_container" 2>&1 | grep -q 'Executor connected'; then break; fi
+    sleep 1
+  done
+  docker logs "$fault_container" 2>&1 | grep 'Executor connected'
+  docker exec "$fault_container" node executor-control.mjs enable
   for i in $(seq 1 40); do
     if docker exec "$fault_container" test -f /tmp/dropped-ack 2>/dev/null && docker logs "$fault_container" 2>&1 | grep -q 'Executor paused: outcome uncertain'; then break; fi
     sleep 1
@@ -183,12 +193,41 @@ for tool in claim_job complete_job fail_job; do
   sleep 5
   ack check sentinel "$sentinel"
   test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
+  # Kill PID 1 (init + proxy + executor), restart the same container, and
+  # then recreate the actual Executor service. Queue and runner remain enabled.
+  docker kill "$fault_container" >/dev/null
+  docker start "$fault_container" >/dev/null
+  sleep 5
+  docker exec "$fault_container" node executor-control.mjs status | grep 'disabled'
+  ack check sentinel "$sentinel"
+  test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
   docker rm -fv "$fault_container" >/dev/null
   fault_container=""
+  dc up -d --no-deps --force-recreate tasksexecutor
+  sleep 5
+  dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
+  ack check sentinel "$sentinel"
+  test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
+  dc stop tasksexecutor
   if [[ "$tool" == claim_job ]]; then ack finish "$tool" "$job"; fi
   ack finish sentinel "$sentinel"
   echo "PASS real lost $tool acknowledgement: no runtime replay or subsequent claim"
+  echo "PASS executor crash/restart/recreate after $tool ambiguity"
 done
+# Prove explicit local approval actually resumes a previously disabled worker.
+sentinel="$(ack seed sentinel)"
+dc up -d --no-deps tasksexecutor
+sleep 5
+ack check sentinel "$sentinel"
+dc exec -T tasksexecutor node executor-control.mjs enable
+for i in $(seq 1 30); do
+  if ack check complete_job "$sentinel" >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+ack check complete_job "$sentinel"
+test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel/0/metadata.json"
+echo 'PASS explicit local Executor reapproval'
+dc exec -T tasksexecutor node executor-control.mjs disable
 dc exec -T tasksrunner node auth.mjs disable
 dc exec -T tasks node queue-control.mjs disable
 

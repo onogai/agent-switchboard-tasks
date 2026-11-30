@@ -60,7 +60,7 @@ sys.settrace(trace)
 """)
         self.snapshot_trace_dir=trace_dir
 
-    def cli(self, *args):
+    def cli(self, *args, expected_error=None):
         # The parent harness intentionally suppresses all stderr on failure.
         # Capture local fixture diagnostics before its automatic teardown.
         print("Core CLI:", " ".join(args[:2]), flush=True)
@@ -97,7 +97,15 @@ sys.settrace(trace)
                 diagnostic=diagnostic.replace(value,"[REDACTED]")
             print("Core CLI failed (exit %s); fixture diagnostic:" % result.returncode, flush=True)
             print("\n".join(diagnostic.splitlines()[-60:]), flush=True)
+            for line in diagnostic.splitlines():
+                if line.startswith("Snapshot diagnostic:"):
+                    print(line,flush=True)
+            if expected_error is not None:
+                self.assertIn(expected_error,diagnostic)
+                return diagnostic
             self.fail("Core CLI failed (exit %s)" % result.returncode)
+        if expected_error is not None:
+            self.fail("Expected CLI rejection: "+expected_error)
         return result.stdout.strip()
 
     def identity(self, name):
@@ -210,8 +218,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.fixture_commit("Intentional failed candidate for restore")
             root=self.checkout/"addons"/name
             previous=set((root/".state-snapshots").iterdir())
-            with self.assertRaises(AssertionError):
-                self.cli("addon","update",name,"--safe-state")
+            self.cli("addon","update",name,"--safe-state",expected_error="Candidate failed and is stopped.")
             fresh=set((root/".state-snapshots").iterdir())-previous
             if len(fresh)!=1:
                 # Only types and relative names from disposable fixture.
@@ -234,8 +241,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             original_meta=meta.read_bytes()
             try:
                 meta.write_bytes(b"{}")
-                with self.assertRaises(AssertionError):
-                    self.cli("addon","restore-state",name,snapshot,"--yes")
+                self.cli("addon","restore-state",name,snapshot,"--yes",expected_error="Snapshot verification failed (StateSnapshotError)")
                 self.assertEqual(self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+name),"")
             finally:
                 meta.write_bytes(original_meta)

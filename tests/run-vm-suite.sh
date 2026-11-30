@@ -71,11 +71,16 @@ if ! grep -Eq '^# pass ([5-9]|[1-9][0-9]+)$' "$LOG/unit.log" || ! grep -q '^# sk
   echo 'unit mandatory test count/skip check failed' | tee -a "$LOG/results.log"; fail=1
 fi
 stage standalone bash "$ROOT/tests/standalone.sh"
-for expected in 'PASS restricted-role authentication failure' 'PASS standalone startup' 'PASS real lost claim_job acknowledgement' 'PASS real lost complete_job acknowledgement' 'PASS real lost fail_job acknowledgement' 'PASS real pg-boss 12.0.0 -> 12.40.0 schema 26 -> 48' 'PASS cross-database denial'; do
+for expected in 'PASS restricted-role authentication failure' 'PASS standalone startup' 'PASS real lost claim_job acknowledgement' 'PASS real lost complete_job acknowledgement' 'PASS real lost fail_job acknowledgement' 'PASS real pg-boss 12.0.0 -> 12.40.0 schema 26 -> 48' 'PASS cross-database denial' 'PASS executor crash/restart/recreate after claim_job ambiguity' 'PASS executor crash/restart/recreate after complete_job ambiguity' 'PASS executor crash/restart/recreate after fail_job ambiguity' 'PASS explicit local Executor reapproval'; do
   if ! grep -Fq "$expected" "$LOG/standalone.log"; then echo "Missing mandatory evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
 done
 if empty_daemon; then
-  stage core-e2e python3 -B "$ROOT/tests/core-e2e.py"
+  for i in 1 2 3; do
+    if ! empty_daemon; then
+      echo "core-e2e-$i BLOCKED: residual Docker resources" | tee -a "$LOG/results.log"; fail=1; break
+    fi
+    stage "core-e2e-$i" python3 -B "$ROOT/tests/core-e2e.py"
+  done
 else
   echo 'core-e2e BLOCKED: standalone left Docker resources; no global cleanup performed' | tee -a "$LOG/results.log"; fail=1
 fi

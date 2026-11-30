@@ -2,18 +2,25 @@ import { readFileSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { setTimeout as sleep } from 'node:timers/promises';
+import {executorGate,enabled,disable} from './runtime-gate.mjs';
+// Clear authorization before connecting or polling, including after a crash.
+disable(executorGate);
 const mcpToken=readFileSync(process.env.MCP_TOKEN_FILE,'utf8').trim();
 const runnerToken=readFileSync(process.env.RUNNER_TOKEN_FILE,'utf8').trim();
 const runnerURL=process.env.RUNNER_URL;
 const client=new Client({name:'tasks-executor',version:'0.1.0'});
 const transport=new StreamableHTTPClientTransport(new URL(process.env.MCP_URL),{requestInit:{headers:{Authorization:'Bearer '+mcpToken}}});
-let stopping=false,current=null,uncertain=false;
-function fence(){if(!uncertain)console.error('Executor paused: outcome uncertain; reconcile and explicitly restart executor');uncertain=true;}
+let stopping=false,current=null;
+function fence(){disable(executorGate);console.error('Executor paused: outcome uncertain; reconcile and explicitly enable executor');}
 const stop=()=>{stopping=true;current?.abort();};
 process.on('SIGTERM',stop);process.on('SIGINT',stop);
 async function call(name,args={}){
   const r=await client.callTool({name,arguments:args},undefined,{timeout:3000});
-  if(r.isError)throw Error('Queue rejected '+name);
+  if(r.isError){
+    // A positive, explicit refusal to claim is not an ambiguous outcome.
+    if(name==='claim_job'&&r.content?.[0]?.text==='Queue execution disabled; operator approval required')return {job:null};
+    throw Error('Queue rejected '+name);
+  }
   return JSON.parse(r.content[0].text);
 }
 let lastReadiness=null;
@@ -63,9 +70,9 @@ async function execute(job){
 }
 try{
   await client.connect(transport,{timeout:10000});
-  console.log('Executor connected; polling queue');
+  console.log('Executor connected; execution disabled until operator approval');
   while(!stopping){
-    if(!uncertain&&await ready()&&!stopping){
+    if(enabled(executorGate)&&await ready()&&!stopping&&enabled(executorGate)){
       try{
         const {job}=await call('claim_job');
         if(job){console.log('Claimed',job.id,job.retry_count);if(!stopping)await execute(job);continue;}
