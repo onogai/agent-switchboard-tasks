@@ -77,11 +77,15 @@ for dockerfile in Dockerfile Dockerfile.runner; do
   if [[ "$dockerfile" == Dockerfile.runner ]]; then
     # Exercise the pinned real Codex configuration resolver, without account
     # credentials, network, model turns or a fake implementation of TOML merge.
-    docker run --rm -i --network none --user "$HOST_UID:$HOST_GID" --entrypoint node "$prod" --input-type=module <<'JS'
+    docker run --rm -i --network none --user "$HOST_UID:$HOST_GID" \
+      --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+      --security-opt apparmor=codex-security-container --security-opt "seccomp=$PWD/sandbox/codex-security-seccomp.json" \
+      -e HOME=/tmp --entrypoint node "$prod" --input-type=module <<'JS'
 import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {buildCodexToolOverrides,preflightNativeAppPolicy} from '/app/codex-tool-overrides.js';
 const home=mkdtempSync(join(tmpdir(),'apps-policy-'));
 const config=join(home,'config.toml');
@@ -90,7 +94,15 @@ const probe=()=>preflightNativeAppPolicy({binary:'codex',home,cwd:home,deadline:
   signal:new AbortController().signal,overrides:buildCodexToolOverrides(['codex_apps.google_calendar.search_events'])});
 try{
   writeFileSync(config,'[features]\napps=false\n');
-  await probe();
+  try{await probe();}catch(error){
+    // Fixture has no credentials; show startup diagnostics only in this test.
+    const diagnostic=spawnSync('codex',[...buildCodexToolOverrides(['codex_apps.google_calendar.search_events']),'app-server'],{
+      cwd:home,env:{...process.env,CODEX_HOME:home},input:JSON.stringify({id:1,method:'initialize',params:{clientInfo:{name:'diagnostics',version:'1.0'},capabilities:{experimentalApi:true}}})+'\n',
+      encoding:'utf8',timeout:5000,maxBuffer:65536
+    });
+    console.error('Fixture Codex startup:',diagnostic.status,diagnostic.signal,diagnostic.stderr);
+    throw error;
+  }
   writeFileSync(config,'[apps.connector_other]\nenabled=true\n');
   await assert.rejects(probe,/Conflicting native App/);
   writeFileSync(config,'[apps.'+app+'.tools.create_event]\nenabled=true\n');
