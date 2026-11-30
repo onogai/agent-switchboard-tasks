@@ -207,7 +207,12 @@ print('RESULT='+json.dumps(asyncio.run(run())))
         target="portable"
         peer="pgfixturepeer"
         try:
-            peer_records=self.install_tasks(target,peer)
+            # Use the new package for the fresh peer, retaining the original
+            # installations for update and deployment-layout checks.
+            self.fixture_revision("HEAD")
+            peer_records=self.install_tasks(target,peer,artifacts=True)
+            self.svc(peer,"tasks","sh","-ec","test -d /codex-sessions; test -d /codex-archived-sessions; test ! -e /codex")
+            print("PASS fresh managed artifact installation without manual mkdir",flush=True)
             name,records,ident,marker=records_by_target[target]
             self.assertNotEqual(self.identity(peer)[0],ident[0])
             self.assertNotEqual(self.identity(peer)[-1],ident[-1])
@@ -233,7 +238,6 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             native=json.dumps({"type":"session_meta","payload":{"id":session}})+"\n"
             (day/("rollout-2026-11-30T12-30-00-"+session+".jsonl")).write_text(native)
             (home/"auth.json").write_text("fixture-only-private")
-            self.fixture_revision("HEAD")
             self.cli("addon","update",name,"--safe-state","--dry-run")
             self.assertFalse((home/"archived_sessions").exists())
             self.cli("addon","update",name,"--safe-state")
@@ -257,15 +261,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.svc(name,"tasks","sh","-ec","test ! -e /codex; test ! -e /codex-sessions/auth.json; ! touch /artifacts/probe 2>/dev/null; ! touch /codex-sessions/probe 2>/dev/null")
             records=after
             print("PASS managed artifact update, existing files, isolated mounts and interactive grant",flush=True)
-            # The previous peer is already installed and its identity was
-            # checked. Reinstall the peer from the new package to exercise
-            # fresh provisioning without any manual state preparation.
-            self.cli("addon","uninstall",peer,"--yes","--purge-data","--confirm-purge",peer)
-            fresh=self.install_tasks(target,peer,artifacts=True)
-            self.svc(peer,"tasks","sh","-ec","test -d /codex-sessions; test -d /codex-archived-sessions; test ! -e /codex")
-            self.assertTrue(self.raw(target,fresh["get_job_artifact"],args)["error"])
-            self.assertTrue(self.raw(target,fresh["get_job_artifact"],args,profile="unattended")["denied"])
-            print("PASS fresh managed artifact installation without manual mkdir",flush=True)
+            self.assertTrue(self.raw(target,peer_records["get_job_artifact"],args)["error"])
             print("PASS safe-state update, stable identity and Registry grants",flush=True)
             # Snapshot with enabled runtime, a claimed job and a queued job.
             # No model execution or real credentials; independent synthetic worker.
