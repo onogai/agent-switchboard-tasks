@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+const headers={Authorization:'Bearer '+readFileSync(process.env.RUNNER_TOKEN_FILE,'utf8').trim(),'Content-Type':'application/json'};
+const base=process.env.RUNNER_URL;
+const ready=await fetch(base+'/ready',{headers,signal:AbortSignal.timeout(10000)});
+assert.equal((await ready.json()).reason,'executor_disabled');
+const r=await fetch(base+'/run',{method:'POST',headers,body:JSON.stringify({job:{id:randomUUID(),retry_count:0,data:{instructions:'synthetic executor test'}},deadline:Date.now()+30000})});
+assert.equal(r.status,503);
+console.log('PASS disabled runner rejects direct authenticated invocation');

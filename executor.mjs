@@ -2,17 +2,25 @@ import { readFileSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { setTimeout as sleep } from 'node:timers/promises';
+import {executorGate,enabled,disable} from './runtime-gate.mjs';
+// Clear authorization before connecting or polling, including after a crash.
+disable(executorGate);
 const mcpToken=readFileSync(process.env.MCP_TOKEN_FILE,'utf8').trim();
 const runnerToken=readFileSync(process.env.RUNNER_TOKEN_FILE,'utf8').trim();
 const runnerURL=process.env.RUNNER_URL;
-const client=new Client({name:'tasks2-executor',version:'0.1.0'});
+const client=new Client({name:'tasks-executor',version:'0.1.0'});
 const transport=new StreamableHTTPClientTransport(new URL(process.env.MCP_URL),{requestInit:{headers:{Authorization:'Bearer '+mcpToken}}});
 let stopping=false,current=null;
+function fence(){disable(executorGate);console.error('Executor paused: outcome uncertain; reconcile and explicitly enable executor');}
 const stop=()=>{stopping=true;current?.abort();};
 process.on('SIGTERM',stop);process.on('SIGINT',stop);
 async function call(name,args={}){
   const r=await client.callTool({name,arguments:args},undefined,{timeout:3000});
-  if(r.isError)throw Error('Queue rejected '+name);
+  if(r.isError){
+    // A positive, explicit refusal to claim is not an ambiguous outcome.
+    if(name==='claim_job'&&r.content?.[0]?.text==='Queue execution disabled; operator approval required')return {job:null};
+    throw Error('Queue rejected '+name);
+  }
   return JSON.parse(r.content[0].text);
 }
 let lastReadiness=null;
@@ -40,7 +48,7 @@ async function execute(job){
       try{await sleep(interval,undefined,{signal:hbStop.signal});}catch{return;}
       if(done)return;
       try{await call('heartbeat_job',attempt);}
-      catch(e){heartbeatLost=true;abort.abort();console.error('Heartbeat not confirmed',job.id);return;}
+      catch(e){heartbeatLost=true;fence();abort.abort();console.error('Heartbeat not confirmed',job.id);return;}
     }
   })();
   try{
@@ -56,18 +64,19 @@ async function execute(job){
   }catch(e){
     // A disconnected or lost response is ambiguous. Never retry the runtime
     // or report failure from this path; allow pg-boss to recover the lease.
-    console.error('Attempt not confirmed; left for queue recovery',job.id,e.message);
+    fence();
+    console.error('Attempt not confirmed; left for queue recovery',job.id);
   }finally{done=true;hbStop.abort();await heartbeat;current=null;}
 }
 try{
   await client.connect(transport,{timeout:10000});
-  console.log('Executor connected; polling queue');
+  console.log('Executor connected; execution disabled until operator approval');
   while(!stopping){
-    if(await ready()&&!stopping){
+    if(enabled(executorGate)&&await ready()&&!stopping&&enabled(executorGate)){
       try{
         const {job}=await call('claim_job');
         if(job){console.log('Claimed',job.id,job.retry_count);if(!stopping)await execute(job);continue;}
-      }catch(e){console.error('Claim failed',e.message);}
+      }catch(e){fence();console.error('Claim not confirmed');}
     }
     if(!stopping)await sleep(2000);
   }

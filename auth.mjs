@@ -1,14 +1,13 @@
 // Operator-only interactive helper; callback codes never appear in command arguments.
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline/promises';
-import {existsSync,writeFileSync,unlinkSync} from 'node:fs';
-import {join} from 'node:path';
+import {runnerGate,enabled,enable,disable} from './runtime-gate.mjs';
 import {Writable} from 'node:stream';
 
 const [action,url,...rest]=process.argv.slice(2);
 const home=process.env.CODEX_HOME;
 if(!home||rest.length)throw Error('Invalid arguments or missing CODEX_HOME');
-const flag=join(home,'enable-executor');
+const flag=runnerGate;
 const binary='codex';
 function cli(args){
   return new Promise((resolve,reject)=>{
@@ -79,11 +78,11 @@ switch(action){
     if(url){const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password||u.hash||u.search)throw Error('Use a credential-free HTTPS endpoint');}
     code=await oauth(url?['mcp','add','switchboard','--url',url]:['mcp','login','switchboard']);break;
   case 'status':
-    code=await cli(['login','status']);await cli(['mcp','list']);console.log('Automatic executor:',existsSync(flag)?'enabled':'disabled');break;
+    code=await cli(['login','status']);await cli(['mcp','list']);console.log('Automatic executor:',enabled(flag)?'enabled':'disabled');break;
   case 'enable':
-    code=await cli(['login','status']);if(code===0){writeFileSync(flag,'',{mode:0o600});console.log('Automatic executor enabled');}break;
+    code=await cli(['login','status']);if(code===0){enable(flag);console.log('Automatic executor enabled');}break;
   case 'disable':
-    if(existsSync(flag))unlinkSync(flag);console.log('Automatic executor disabled; active execution may finish');break;
+    disable(flag);console.log('Automatic executor disabled; active execution may finish');break;
   default: console.error('Usage: node auth.mjs codex | mcp [HTTPS_URL] | status | enable | disable');code=2;
 }
 process.exitCode=code;

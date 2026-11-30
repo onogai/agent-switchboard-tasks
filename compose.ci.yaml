@@ -1,4 +1,4 @@
 services:
-  tasks2runner:
+  tasksrunner:
     build:
       target: test

@@ -1,0 +1,323 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+trap 'printf "Standalone failed at line %s (exit %s)\n" "$LINENO" "$?" >&2' ERR
+cd "$(dirname "$0")/.."
+[[ "${TASKS_DISPOSABLE_DOCKER:-}" == 1 && "$(id -u)" != 0 ]] || { echo 'Requires explicitly opted-in disposable non-root Docker host'; exit 1; }
+# Own every resource through a random name and private temp state.
+export COMPOSE_PROJECT_NAME="tasks-ci-$(openssl rand -hex 6)"
+export SWITCHBOARD_ADDON_INSTANCE="$COMPOSE_PROJECT_NAME"
+export SWITCHBOARD_ADDONS_NETWORK="$COMPOSE_PROJECT_NAME-net"
+export SWITCHBOARD_ADDON_STATE="$(mktemp -d)"
+export HOST_UID="$(id -u)" HOST_GID="$(id -g)"
+export SWITCHBOARD_POSTGRES_HOST="$COMPOSE_PROJECT_NAME-db" SWITCHBOARD_POSTGRES_PORT=5432
+export SWITCHBOARD_POSTGRES_DB="sb_$(openssl rand -hex 16)"
+export SWITCHBOARD_POSTGRES_USER="$SWITCHBOARD_POSTGRES_DB"
+db="$SWITCHBOARD_POSTGRES_HOST"
+dc(){ timeout --foreground -k 10s 600s docker compose -f compose.addon.yaml -f compose.ci.yaml "$@" </dev/null; }
+wait_executor(){
+  local id="$1" started
+  for i in $(seq 1 40); do
+    started="$(docker inspect -f '{{.State.StartedAt}}' "$id")"
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$id")" == true ]] && docker logs --since "$started" "$id" 2>&1 | grep -q 'Executor connected'; then return 0; fi
+    sleep 1
+  done
+  echo 'Executor did not connect in current process lifecycle' >&2; return 1
+}
+wait_queue(){
+  for i in $(seq 1 120); do
+    local id
+    id="$(dc ps -q tasks)"
+    if [[ -n "$id" ]] && timeout --foreground -k 2s 8s docker exec "$id" node -e 'fetch("http://127.0.0.1:8776/health",{signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' </dev/null >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  echo "Queue did not recover within readiness deadline" >&2; return 1
+}
+network_created=0; db_created=0; fault_container=""
+cleanup(){ local rc=$?; if [[ "$rc" != 0 ]]; then echo "Standalone failed, sanitized Tasks diagnostics:" >&2; dc logs --no-color --tail=50 tasks 2>/dev/null || true; if [[ -n "$fault_container" ]]; then docker logs --tail=30 "$fault_container" 2>/dev/null || true; fi; fi; if [[ -n "$fault_container" ]]; then docker rm -fv "$fault_container" >/dev/null 2>&1 || true; fi; dc down -v >/dev/null 2>&1 || true; if [[ "$db_created" == 1 ]]; then docker rm -fv "$db" >/dev/null 2>&1 || true; fi; if [[ "$network_created" == 1 ]]; then docker network rm "$SWITCHBOARD_ADDONS_NETWORK" >/dev/null 2>&1 || true; fi; rm -rf -- "$SWITCHBOARD_ADDON_STATE"; }
+trap cleanup EXIT
+umask 077
+mkdir -p "$SWITCHBOARD_ADDON_STATE"/{secrets,codexhome,artifacts}
+for name in pgpassword mcptoken runnertoken; do openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/$name"; done
+adminfile="$SWITCHBOARD_ADDON_STATE/admin"
+openssl rand -hex 32 > "$adminfile"
+# Official image reads the secret as root then drops to postgres. Mount only to the fixture.
+docker network create "$SWITCHBOARD_ADDONS_NETWORK" >/dev/null; network_created=1
+docker create --name "$db" --network "$SWITCHBOARD_ADDONS_NETWORK" --mount "type=bind,src=$adminfile,dst=/run/secrets/admin,readonly" -e POSTGRES_PASSWORD_FILE=/run/secrets/admin postgres:17.12-bookworm >/dev/null; db_created=1
+docker start "$db" >/dev/null
+for i in $(seq 1 60); do
+  if docker exec -u postgres "$db" pg_isready -q -h /var/run/postgresql -U postgres && docker exec -u postgres "$db" psql -XAt -U postgres -c 'select 1' >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+# Test-only cluster administrator, no secret in arguments or output.
+{
+  printf "CREATE ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 20 PASSWORD '" "$SWITCHBOARD_POSTGRES_USER"
+  tr -d '\n' < "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
+  printf "';\nCREATE DATABASE %s OWNER %s;\n" "$SWITCHBOARD_POSTGRES_DB" "$SWITCHBOARD_POSTGRES_USER"
+  printf 'REVOKE CONNECT,TEMP ON DATABASE postgres,template1 FROM PUBLIC;\nREVOKE CONNECT,TEMP ON DATABASE %s FROM PUBLIC;\n' "$SWITCHBOARD_POSTGRES_DB"
+} | docker exec -i -u postgres "$db" psql -Xq -v ON_ERROR_STOP=1 -U postgres >/dev/null 2>&1
+# Match Core's network sameuser policy.
+docker exec -u postgres "$db" sh -ec 'printf "%s\n" "local all postgres trust" "host sameuser all 0.0.0.0/0 scram-sha-256" "host sameuser all ::/0 scram-sha-256" "host all all 0.0.0.0/0 reject" "host all all ::/0 reject" > "$PGDATA/pg_hba.conf"; pg_ctl reload -D "$PGDATA"' >/dev/null
+dc config --quiet
+dc build
+# Verify the actual images can load code as the non-root host UID even when
+# Git checkout used umask 077. No database or external credentials needed.
+for service in tasks tasksexecutor tasksrunner; do
+  image="$COMPOSE_PROJECT_NAME-$service"
+  docker run --rm --user "$HOST_UID:$HOST_GID" --entrypoint node "$image" --check "$([[ "$service" == tasksrunner ]] && echo /app/runner-server.mjs || echo /app/server.mjs)"
+done
+echo 'PASS non-root runtime source readability'
+# Actual auth failure against the running restricted-role database. Keep both
+# credentials private and verify sanitized output.
+cp "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword" "$SWITCHBOARD_ADDON_STATE/valid-password"
+openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
+# Detached run + Docker wait avoids a stuck Compose attach process on failure.
+fault_container="$COMPOSE_PROJECT_NAME-auth-probe"
+echo 'Checking wrong-password startup (bounded)'
+timeout --foreground -k 5s 30s docker compose -f compose.addon.yaml -f compose.ci.yaml run -d --no-deps --name "$fault_container" tasks node server.mjs </dev/null >/dev/null
+status="$(timeout --foreground -k 5s 30s docker wait "$fault_container" </dev/null)"
+docker logs "$fault_container" > "$SWITCHBOARD_ADDON_STATE/auth-failure.log" 2>&1
+if grep -Fq -f "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword" "$SWITCHBOARD_ADDON_STATE/auth-failure.log" || grep -Fq -f "$SWITCHBOARD_ADDON_STATE/valid-password" "$SWITCHBOARD_ADDON_STATE/auth-failure.log"; then
+  echo 'Credential disclosed in startup error'; exit 1
+fi
+if [[ "$status" != 1 ]] || ! grep -q 'Tasks startup/runtime:' "$SWITCHBOARD_ADDON_STATE/auth-failure.log"; then
+  printf 'Wrong-password probe failed: expected exit=1 and sanitized application diagnostic; actual exit=%s\n' "$status" >&2
+  # Only print after the credential check above passed. No shell xtrace or SQL.
+  tail -n 40 "$SWITCHBOARD_ADDON_STATE/auth-failure.log" >&2
+  exit 1
+fi
+docker rm -fv "$fault_container" >/dev/null
+fault_container=""
+cat "$SWITCHBOARD_ADDON_STATE/valid-password" > "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
+rm "$SWITCHBOARD_ADDON_STATE/valid-password" "$SWITCHBOARD_ADDON_STATE/auth-failure.log"
+echo 'PASS restricted-role authentication failure and sanitized startup'
+# Startup failure with the real DB stopped, then automatic recovery.
+echo 'Checking startup failure with PostgreSQL stopped'
+docker stop "$db" >/dev/null
+dc up -d --no-deps tasks
+queue_id="$(dc ps -aq tasks)"
+[[ -n "$queue_id" ]]
+# Observe an actual nonzero application exit, rather than trying to exec
+# into a restart-loop container (Compose may block or touch terminal stdin).
+for i in $(seq 1 30); do
+  if [[ "$(docker inspect -f '{{.State.ExitCode}}' "$queue_id")" == 1 && "$(docker inspect -f '{{.RestartCount}}' "$queue_id")" -gt 0 ]]; then break; fi
+  sleep 1
+done
+[[ "$(docker inspect -f '{{.RestartCount}}' "$queue_id")" -gt 0 ]]
+[[ "$(docker inspect -f '{{.State.ExitCode}}' "$queue_id")" == 1 ]]
+[[ "$(docker inspect -f '{{.State.Health.Status}}' "$queue_id")" != healthy ]]
+echo 'PASS startup failure with PostgreSQL stopped'
+echo 'Restarting PostgreSQL and waiting for queue recovery'
+docker start "$db" >/dev/null
+# Reset restart backoff only after DB is available; no gate is enabled.
+dc restart tasks
+wait_queue
+echo 'PASS queue recovery after startup outage'
+dc up -d --wait --wait-timeout 180
+dc exec -T tasks node gate-smoke.mjs
+dc exec -T tasks node queue-control.mjs enable
+dc exec -T tasks node smoke.mjs --fresh-queue
+dc exec -T tasksrunner node --check auth.mjs
+dc exec -T tasksrunner codex --version
+dc exec -T tasksrunner codex exec --help >/dev/null
+# Legacy restored marker must not authorize execution.
+dc exec -T tasksrunner touch /codex/enable-executor
+dc restart tasksrunner
+dc exec -T tasksexecutor node runner-gate-smoke.mjs
+dc exec -T tasksrunner touch /tmp/switchboard-tasks-runner-enabled
+wait_executor "$(dc ps -q tasksexecutor)"
+dc exec -T tasksexecutor node executor-control.mjs enable
+dc exec -T tasks node executor-smoke.mjs
+dc exec -T tasksrunner sh -c 'test "$(find /artifacts -name metadata.json | wc -l)" -eq 4'
+# Real DB outage while Codex is running. Wait for proof the child started.
+job="$(dc exec -T tasks node outage-job-smoke.mjs seed)"
+[[ "$job" =~ ^[0-9a-f-]{36}$ ]]
+for i in $(seq 1 30); do
+  if grep -q thread.started "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/events.jsonl" 2>/dev/null; then break; fi
+  sleep 1
+done
+grep -q thread.started "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/events.jsonl"
+docker stop -t 0 "$db" >/dev/null
+for i in $(seq 1 25); do
+  if [[ -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json" ]]; then break; fi
+  sleep 1
+done
+# Runner connection abort must cancel the synthetic process, not report clean success.
+python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["status"]=="failed" and "Cancelled" in m["summary"]' "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
+dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
+docker start "$db" >/dev/null
+for i in $(seq 1 60); do
+  if dc exec -T tasks node -e 'fetch("http://127.0.0.1:8776/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null; then break; fi
+  sleep 1
+done
+dc kill -s SIGKILL tasksexecutor
+dc up -d --no-deps tasksexecutor
+wait_executor "$(dc ps -q tasksexecutor)"
+sleep 5
+dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
+dc exec -T tasks node outage-job-smoke.mjs recover "$job"
+dc exec -T tasks node queue-control.mjs status | grep 'enabled'
+dc exec -T tasksrunner test -f /tmp/switchboard-tasks-runner-enabled
+echo 'PASS executor crash/restart after heartbeat ambiguity with queue and runner enabled'
+test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
+dc exec -T tasksrunner node auth.mjs disable
+dc exec -T tasks node queue-control.mjs disable
+dc exec -T tasks node availability-smoke.mjs seed
+docker stop "$db" >/dev/null
+dc exec -T tasks node availability-smoke.mjs down
+docker start "$db" >/dev/null
+dc exec -T tasks node availability-smoke.mjs recover
+dc restart tasks
+wait_queue
+dc up -d --wait --wait-timeout 180
+dc exec -T tasks node gate-smoke.mjs
+dc exec -T tasks node availability-smoke.mjs recover
+echo 'PASS standalone startup, queue, executor, gate, idle outage and restart checks'
+
+# Deterministic lost acknowledgements after real queue commits. A proxy is
+# test-only, loopback-bound within an isolated one-off Executor container.
+# The production MCP server/runner/Executor code is unchanged.
+dc stop tasksexecutor
+dc exec -T tasks node queue-control.mjs enable
+dc exec -T tasksrunner touch /tmp/switchboard-tasks-runner-enabled
+ack(){ dc exec -T tasks node /app/tests/ack-smoke.mjs "$@"; }
+for tool in claim_job complete_job fail_job; do
+  job="$(ack seed "$tool")"
+  [[ "$job" =~ ^[0-9a-f-]{36}$ ]]
+  fault_container="$COMPOSE_PROJECT_NAME-fault-$tool"
+  dc run -d --no-deps --name "$fault_container" -e "TEST_DROP_TOOL=$tool" tasksexecutor node /app/tests/ack-proxy.mjs >/dev/null
+  wait_executor "$fault_container"
+  docker exec "$fault_container" node executor-control.mjs enable
+  for i in $(seq 1 40); do
+    if docker exec "$fault_container" test -f /tmp/dropped-ack 2>/dev/null && docker logs "$fault_container" 2>&1 | grep -q 'Executor paused: outcome uncertain'; then break; fi
+    sleep 1
+  done
+  docker exec "$fault_container" test -f /tmp/dropped-ack
+  docker logs "$fault_container" 2>&1 | grep 'Executor paused: outcome uncertain'
+  ack check "$tool" "$job"
+  if [[ "$tool" == claim_job ]]; then
+    test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job"
+  else
+    test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
+    test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
+  fi
+  sentinel="$(ack seed sentinel)"
+  sleep 5
+  ack check sentinel "$sentinel"
+  test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
+  # Kill PID 1 (init + proxy + executor), restart the same container, and
+  # then recreate the actual Executor service. Queue and runner remain enabled.
+  docker kill "$fault_container" >/dev/null
+  docker start "$fault_container" >/dev/null
+  wait_executor "$fault_container"
+  sleep 5
+  docker exec "$fault_container" node executor-control.mjs status | grep 'disabled'
+  ack check "$tool" "$job"
+  ack check sentinel "$sentinel"
+  test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
+  docker rm -fv "$fault_container" >/dev/null
+  fault_container=""
+  dc up -d --no-deps --force-recreate tasksexecutor
+  wait_executor "$(dc ps -q tasksexecutor)"
+  sleep 5
+  dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
+  ack check sentinel "$sentinel"
+  test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
+  dc stop tasksexecutor
+  if [[ "$tool" == claim_job ]]; then ack finish "$tool" "$job"; fi
+  ack finish sentinel "$sentinel"
+  echo "PASS real lost $tool acknowledgement: no runtime replay or subsequent claim"
+  echo "PASS executor crash/restart/recreate after $tool ambiguity"
+done
+# Real settlement transaction interrupted before commit. Lock the active job
+# row during the synthetic runtime, observe a blocked UPDATE, terminate its
+# backend before releasing the lock. No application test hooks.
+echo 'Checking settlement interrupted before commit'
+job="$(ack seed precommit)"
+dc up -d --no-deps tasksexecutor
+wait_executor "$(dc ps -q tasksexecutor)"
+dc exec -T tasksexecutor node executor-control.mjs enable
+for i in $(seq 1 30); do
+  if grep -q thread.started "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/events.jsonl" 2>/dev/null; then break; fi
+  sleep 1
+done
+grep -q thread.started "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/events.jsonl"
+ack check claim_job "$job"
+sql(){ docker exec -u postgres "$db" psql -XAt -v ON_ERROR_STOP=1 -U postgres -d "$SWITCHBOARD_POSTGRES_DB" -c "$1"; }
+docker exec -u postgres -e PGAPPNAME=tasks-ci-settlement-lock "$db" psql -XAt -v ON_ERROR_STOP=1 -U postgres -d "$SWITCHBOARD_POSTGRES_DB" -c "BEGIN; SELECT id FROM pgboss.job WHERE name='tasks2' AND id='$job' FOR UPDATE; SELECT pg_sleep(60); ROLLBACK;" > "$SWITCHBOARD_ADDON_STATE/lock.log" 2>&1 &
+locker_process=$!
+locker=""
+for i in $(seq 1 20); do
+  locker="$(sql "SELECT pid FROM pg_stat_activity WHERE application_name='tasks-ci-settlement-lock' AND wait_event='PgSleep'")"
+  [[ "$locker" =~ ^[0-9]+$ ]] && break
+  sleep 0.2
+done
+[[ "$locker" =~ ^[0-9]+$ ]]
+blocked=""
+for i in $(seq 1 200); do
+  blocked="$(sql "SELECT pid FROM pg_stat_activity WHERE usename='$SWITCHBOARD_POSTGRES_USER' AND $locker = ANY(pg_blocking_pids(pid)) AND query ~* 'update' AND query ~* 'completed'")"
+  [[ "$blocked" =~ ^[0-9]+$ ]] && break
+  sleep 0.15
+done
+[[ "$blocked" =~ ^[0-9]+$ ]]
+[[ "$(sql "SELECT pg_terminate_backend($blocked,5000)")" == t ]]
+[[ "$(sql "SELECT pg_terminate_backend($locker,5000)")" == t ]]
+wait "$locker_process" || true
+for i in $(seq 1 20); do
+  if dc exec -T tasksexecutor node executor-control.mjs status | grep -q 'disabled'; then break; fi
+  sleep 1
+done
+dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
+ack check claim_job "$job"
+test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
+test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
+sentinel="$(ack seed sentinel)"
+sleep 5
+ack check claim_job "$job"
+ack check sentinel "$sentinel"
+test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
+ack finish claim_job "$job"
+ack finish sentinel "$sentinel"
+echo 'PASS settlement DB backend disconnected before commit; attempt remains active and no blind retry'
+# Prove explicit local approval actually resumes a previously disabled worker.
+sentinel="$(ack seed sentinel)"
+dc up -d --no-deps tasksexecutor
+wait_executor "$(dc ps -q tasksexecutor)"
+sleep 5
+ack check sentinel "$sentinel"
+dc exec -T tasksexecutor node executor-control.mjs enable
+for i in $(seq 1 30); do
+  if ack check complete_job "$sentinel" >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+ack check complete_job "$sentinel"
+test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel/0/metadata.json"
+echo 'PASS explicit local Executor reapproval'
+dc exec -T tasksexecutor node executor-control.mjs disable
+dc exec -T tasksrunner node auth.mjs disable
+dc exec -T tasks node queue-control.mjs disable
+
+# Actual historical package, separate restricted DB and credential. The
+# historical source version is a candidate; fail rather than fake a schema
+# advancement if it is unavailable or unsupported by 12.40.0.
+dc down -v
+old_db="$SWITCHBOARD_POSTGRES_DB"
+export SWITCHBOARD_POSTGRES_DB="sb_$(openssl rand -hex 16)"
+export SWITCHBOARD_POSTGRES_USER="$SWITCHBOARD_POSTGRES_DB"
+openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
+{
+  printf "CREATE ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 20 PASSWORD '" "$SWITCHBOARD_POSTGRES_USER"
+  tr -d '\n' < "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
+  printf "';\nCREATE DATABASE %s OWNER %s;\nREVOKE CONNECT,TEMP ON DATABASE %s FROM PUBLIC;\n" "$SWITCHBOARD_POSTGRES_DB" "$SWITCHBOARD_POSTGRES_USER" "$SWITCHBOARD_POSTGRES_DB"
+} | docker exec -i -u postgres "$db" psql -Xq -v ON_ERROR_STOP=1 -U postgres >/dev/null 2>&1
+# The local fixture admin is only used to observe version and test isolation.
+version(){ docker exec -u postgres "$db" psql -XAt -U postgres -d "$SWITCHBOARD_POSTGRES_DB" -c 'SELECT version FROM pgboss.version'; }
+id="$(dc run --rm -T --no-deps tasks sh -ec 'npm install --prefix /tmp/historical --no-audit --no-fund pg-boss@12.0.0 >&2; node tests/schema-upgrade.mjs seed')"
+[[ "$id" =~ ^[0-9a-f-]{36}$ ]]
+before="$(version)"
+dc run --rm -T --no-deps tasks node tests/schema-upgrade.mjs upgrade "$id"
+after="$(version)"
+[[ "$before" =~ ^[0-9]+$ && "$after" =~ ^[0-9]+$ && "$after" -gt "$before" ]]
+echo "PASS real pg-boss 12.0.0 -> 12.40.0 schema $before -> $after"
+# Use the application role and credentials to prove cross-database denial.
+dc run --rm -T --no-deps -e "CROSS_DB=$old_db" tasks node --input-type=module -e 'import {createRequire} from "node:module"; import {databaseConfig} from "./db-config.mjs"; import assert from "node:assert/strict"; const req=createRequire(import.meta.resolve("pg-boss")); const {Client}=req("pg"); const c=new Client({...databaseConfig(),database:process.env.CROSS_DB}); await assert.rejects(()=>c.connect(),e=>e.code==="28000"||e.code==="42501"); await c.end();'
+echo 'PASS cross-database denial'
