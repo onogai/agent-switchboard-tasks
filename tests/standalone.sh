@@ -140,6 +140,9 @@ echo 'PASS dedicated Worker credential and isolated secret mounts'
 dc exec -T tasks node queue-control.js enable
 dc exec -T tasks node smoke.js --fresh-queue
 dc exec -T tasksworker node --check auth.js
+dc exec -T tasksworker sh -ec 'test -w /codex/tmp; ln -s /app/worker.js /codex/tmp/snapshot-helper; test -L /codex/tmp/snapshot-helper'
+test ! -L "$SWITCHBOARD_ADDON_STATE/codexhome/tmp/snapshot-helper"
+echo 'PASS ephemeral Codex helper outside persistent state'
 dc exec -T tasksworker codex --version
 dc exec -T tasksworker codex exec --help >/dev/null
 # Legacy restored marker must not authorize execution.

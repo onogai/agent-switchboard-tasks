@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CORE_PIN="6b96dde99e38e14335f213525f0fd93cc24c748b"
+CORE_PIN="32809850f308f326dc31673f5cbb8d57fdebde4f"
 : "${TASKS_CORE_CHECKOUT:?Set TASKS_CORE_CHECKOUT to the clean accepted Core checkout}"
 : "${TASKS_EXPECTED_SHA:?Set TASKS_EXPECTED_SHA to the exact Tasks test commit}"
 : "${TASKS_LOG_DIR:?Set TASKS_LOG_DIR to a new directory outside both checkouts}"
@@ -71,7 +71,7 @@ if ! grep -Eq '^# pass ([89]|[1-9][0-9]+)$' "$LOG/unit.log" || ! grep -q '^# ski
   echo 'unit mandatory test count/skip check failed' | tee -a "$LOG/results.log"; fail=1
 fi
 stage standalone bash "$ROOT/tests/standalone.sh"
-for expected in 'PASS dedicated Worker credential and isolated secret mounts' 'PASS exact approved MCP catalog' 'PASS list_jobs scheduled and standalone discovery' 'PASS existing Worker artifacts and fresh/resumed native session via MCP' 'PASS compiled production images exclude test and development files' 'PASS restricted-role authentication failure' 'PASS standalone startup' 'PASS real lost claim_job acknowledgement' 'PASS real lost complete_job acknowledgement' 'PASS real lost fail_job acknowledgement' 'PASS real pg-boss 12.0.0 -> 12.40.0 schema 26 -> 48' 'PASS cross-database denial' 'PASS executor crash/restart/recreate after claim_job ambiguity' 'PASS executor crash/restart/recreate after complete_job ambiguity' 'PASS executor crash/restart/recreate after fail_job ambiguity' 'PASS explicit local Executor reapproval' 'PASS executor crash/restart after heartbeat ambiguity' 'PASS settlement DB backend disconnected before commit'; do
+for expected in 'PASS dedicated Worker credential and isolated secret mounts' 'PASS exact approved MCP catalog' 'PASS list_jobs scheduled and standalone discovery' 'PASS existing Worker artifacts and fresh/resumed native session via MCP' 'PASS ephemeral Codex helper outside persistent state' 'PASS compiled production images exclude test and development files' 'PASS restricted-role authentication failure' 'PASS standalone startup' 'PASS real lost claim_job acknowledgement' 'PASS real lost complete_job acknowledgement' 'PASS real lost fail_job acknowledgement' 'PASS real pg-boss 12.0.0 -> 12.40.0 schema 26 -> 48' 'PASS cross-database denial' 'PASS executor crash/restart/recreate after claim_job ambiguity' 'PASS executor crash/restart/recreate after complete_job ambiguity' 'PASS executor crash/restart/recreate after fail_job ambiguity' 'PASS explicit local Executor reapproval' 'PASS executor crash/restart after heartbeat ambiguity' 'PASS settlement DB backend disconnected before commit'; do
   if ! grep -Fq "$expected" "$LOG/standalone.log"; then echo "Missing mandatory evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
 done
 if empty_daemon; then
@@ -80,7 +80,7 @@ if empty_daemon; then
       echo "core-e2e-$i BLOCKED: residual Docker resources" | tee -a "$LOG/results.log"; fail=1; break
     fi
     stage "core-e2e-$i" python3 -B "$ROOT/tests/core-e2e.py"
-    for expected in 'PASS managed artifact update' 'PASS fresh managed artifact installation without manual mkdir' 'PASS offline restore and explicit resume' 'PASS failed update, real snapshot restore' 'PASS independent external worker quiesced' 'PASS old external attempt rejected' 'PASS interrupted restore after mutation' 'PASS explicit post-restore approval' 'Ran 1 test'; do
+    for expected in 'PASS managed artifact update' 'PASS fresh managed artifact installation without manual mkdir' 'PASS ephemeral Codex helper outside persistent state' 'PASS offline restore and explicit resume' 'PASS failed update, real snapshot restore' 'PASS independent external worker quiesced' 'PASS old external attempt rejected' 'PASS interrupted restore after mutation' 'PASS explicit post-restore approval' 'Ran 1 test'; do
       if ! grep -Fq "$expected" "$LOG/core-e2e-$i.log"; then echo "Missing core-e2e-$i evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
     done
   done

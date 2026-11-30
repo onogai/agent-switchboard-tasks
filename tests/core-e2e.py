@@ -14,7 +14,7 @@ import tarfile
 import unittest
 import time
 
-PIN = "6b96dde99e38e14335f213525f0fd93cc24c748b"
+PIN = "32809850f308f326dc31673f5cbb8d57fdebde4f"
 PRE_ARTIFACTS = "a080e14d5c996a262aaa2f223a1dac6b77bfc2a6"
 ROOT = Path(__file__).resolve().parents[1]
 CORE = Path(os.environ["TASKS_CORE_CHECKOUT"]).resolve()
@@ -310,6 +310,11 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.svc(name,"tasksworker","node","executor-control.js","enable")
             # Real production Worker has no Codex login; confirm no work ran.
             self.assertEqual(self.svc(name,"tasksworker","sh","-c","find /artifacts -name metadata.json | wc -l"),"0")
+            # The pinned CLI creates transient helper symlinks, including on
+            # login status. Prove that a leftover helper cannot break snapshot.
+            self.svc(name,"tasksworker","sh","-ec","test -w /codex/tmp; ln -s /app/worker.js /codex/tmp/snapshot-helper")
+            self.assertFalse((root/"state/codexhome/tmp/snapshot-helper").is_symlink())
+            print("PASS ephemeral Codex helper outside persistent state",flush=True)
             # Deliberately remove an active MCP tool from a candidate. Core must
             # preserve the matching pre-update snapshot and stop writers.
             app=self.fixture/"server.ts"

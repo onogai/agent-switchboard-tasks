@@ -10,7 +10,7 @@ The Worker uses authenticated POST `/worker/claim`, `/worker/heartbeat`, `/worke
 
 ## Installation and authentication
 
-Requires Core schema-v2 PostgreSQL, offline restore, and nested state-directory support (Core PR #167). After release approval, from the Core checkout:
+Requires Core schema-v2 PostgreSQL, offline restore, nested state-directory support and writable-state tmpfs child support (Core PR #167). After release approval, from the Core checkout:
 
 ```sh
 ./switchboard addon https://github.com/onogai/agent-switchboard-tasks.git --target production --name tasks
@@ -70,9 +70,16 @@ Session reads use the recorded session UUID (metadata, or thread.started for an 
 
 Requires Core with support for explicitly declared nested `state_dirs` ([Core PR #167](https://github.com/onogai/agent-switchboard/pull/167)). Core creates `codexhome/sessions` and `codexhome/archived_sessions` privately during fresh installation or additive state-directory update. Existing files and authentication are preserved. No manual mkdir or history migration.
 
+Codex's transient `/codex/tmp` is now a private tmpfs owned by the Worker UID/GID. It is not backed up. Before upgrading from an older release, drain/reconcile active work and stop external workers. As the add-on state owner, stop the add-on and remove only the old Codex temporary directory (which can contain leftover helper symlinks). Do not touch sessions, credentials, or artifacts.
+
 ```sh
+./switchboard addon stop tasks
+rm -rf -- addons/tasks/state/codexhome/tmp
+./switchboard addon start tasks
 ./switchboard addon update tasks --safe-state
 ```
+
+Keep the Worker and queue gates disabled until the update finishes. The temporary directory is regenerated inside the container; the snapshot symlink policy remains unchanged.
 
 The Tasks service mounts only those two native directories and artifacts read-only; it does not mount the rest of codexhome, auth or config. The service and secret inventories are unchanged. After updating, approve the new tool for the interactive profile only and explicitly re-enable queue/Worker as usual.
 

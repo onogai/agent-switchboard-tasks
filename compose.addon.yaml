@@ -86,7 +86,10 @@ services:
       addons:
         aliases: ["addon-${SWITCHBOARD_ADDON_INSTANCE}-tasksworker"]
     read_only: true
-    tmpfs: [/tmp]
+    # Codex creates transient helper symlinks here, not persistent data.
+    tmpfs:
+      - /tmp
+      - "/codex/tmp:mode=0700,uid=${HOST_UID:?},gid=${HOST_GID:?}"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     logging:
