@@ -115,7 +115,11 @@ services:
       - /tmp
       - "/codex/tmp:mode=0700,uid=${HOST_UID:?},gid=${HOST_GID:?}"
     cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+    # Allow Codex's nested, unprivileged Bubblewrap sandbox only on the Worker.
+    security_opt:
+      - no-new-privileges:true
+      - apparmor=codex-security-container
+      - seccomp=./sandbox/codex-security-seccomp.json
     logging:
       driver: json-file
       options: {max-size: "5m", max-file: "2"}
