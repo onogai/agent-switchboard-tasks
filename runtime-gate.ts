@@ -1,5 +1,6 @@
 import {errorCode} from './contracts.js';
 import {lstatSync,openSync,closeSync,fsyncSync,unlinkSync,writeFileSync,renameSync,readFileSync} from 'node:fs';
+import {dirname} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 
@@ -17,18 +18,18 @@ export const recoveryCommand=()=>process.env.TASKS_RECOVERY_SCRIPT||'./recover.s
 function exists(path:string){
   try{lstatSync(path);return true;}catch(error){if(errorCode(error)==='ENOENT')return false;throw error;}
 }
-function syncDir(){
-  const fd=openSync(root,'r');
+function syncDir(path:string){
+  const fd=openSync(dirname(path),'r');
   try{fsyncSync(fd);}finally{closeSync(fd);}
 }
 function remove(path:string){
-  try{unlinkSync(path);syncDir();}catch(error){if(errorCode(error)!=='ENOENT')throw error;}
+  try{unlinkSync(path);syncDir(path);}catch(error){if(errorCode(error)!=='ENOENT')throw error;}
 }
 function atomic(path:string,value:string){
-  const tmp=root+'/.runtime-'+randomUUID();
+  const tmp=dirname(path)+'/.runtime-'+randomUUID();
   try{
     writeFileSync(tmp,value,{flag:'wx',mode:0o600,flush:true});
-    renameSync(tmp,path);syncDir();
+    renameSync(tmp,path);syncDir(path);
   }finally{remove(tmp);}
 }
 export function enabled(path:string){return !exists(path);}
