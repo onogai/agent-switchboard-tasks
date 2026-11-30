@@ -80,6 +80,9 @@ if empty_daemon; then
       echo "core-e2e-$i BLOCKED: residual Docker resources" | tee -a "$LOG/results.log"; fail=1; break
     fi
     stage "core-e2e-$i" python3 -B "$ROOT/tests/core-e2e.py"
+    for expected in 'PASS failed update, real snapshot restore' 'PASS independent external worker quiesced' 'PASS old external attempt rejected' 'PASS explicit post-restore approval' 'Ran 1 test'; do
+      if ! grep -Fq "$expected" "$LOG/core-e2e-$i.log"; then echo "Missing core-e2e-$i evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
+    done
   done
 else
   echo 'core-e2e BLOCKED: standalone left Docker resources; no global cleanup performed' | tee -a "$LOG/results.log"; fail=1

@@ -9,7 +9,7 @@ try{
   const [action,tool,id]=process.argv.slice(2);
   if(action==='seed'){
     const data=tool==='fail_job'?{instructions:''}:{instructions:'synthetic executor test '+(tool==='precommit'?'hold before settlement':'ack loss')};
-    const job=await call('create_job',{data,retry_limit:0,heartbeat_seconds:60,expire_in_seconds:180});
+    const job=await call('create_job',{data,retry_limit:0,heartbeat_seconds:tool==='precommit'?120:60,expire_in_seconds:tool==='precommit'?240:180});
     console.log(job.id);
   }else if(action==='check'){
     const job=(await call('get_job',{id})).job;

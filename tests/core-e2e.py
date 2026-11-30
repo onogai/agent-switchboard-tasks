@@ -50,11 +50,13 @@ import sys
 from pathlib import Path
 def trace(frame,event,arg):
     if event == "call":
-        return trace if Path(frame.f_code.co_filename).name == "addon_state_snapshot.py" else None
+        return trace if Path(frame.f_code.co_filename).name in {"addon_state_snapshot.py","addon_cli.py"} else None
     if event == "exception":
         kind,error,_ = arg
         if kind.__name__ == "StateSnapshotError":
             print("Snapshot diagnostic: line", frame.f_lineno, str(error), file=sys.stderr, flush=True)
+        if kind.__name__ == "AddonError" and str(error) == "Updated add-on removed active/granted tools: get_job":
+            print("Candidate diagnostic: missing required get_job",file=sys.stderr,flush=True)
     return trace
 sys.settrace(trace)
 """)
@@ -98,7 +100,7 @@ sys.settrace(trace)
             print("Core CLI failed (exit %s); fixture diagnostic:" % result.returncode, flush=True)
             print("\n".join(diagnostic.splitlines()[-60:]), flush=True)
             for line in diagnostic.splitlines():
-                if line.startswith("Snapshot diagnostic:"):
+                if line.startswith(("Snapshot diagnostic:","Candidate diagnostic:")):
                     print(line,flush=True)
             if expected_error is not None:
                 self.assertIn(expected_error,diagnostic)
@@ -232,6 +234,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             print("PASS independent external worker quiesced with persisted effect and abandoned attempt",flush=True)
             queued=self.call(target,records["create_job"],{"data":{"marker":"queued"}})["id"]
             self.svc(name,"tasksrunner","touch","/tmp/switchboard-tasks-runner-enabled","/codex/enable-executor")
+            self.svc(name,"tasksexecutor","node","executor-control.mjs","enable")
             # Real production runner has no Codex login; confirm no work ran.
             self.assertEqual(self.svc(name,"tasksrunner","sh","-c","find /artifacts -name metadata.json | wc -l"),"0")
             # Deliberately remove an active MCP tool from a candidate. Core must
@@ -244,16 +247,19 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.fixture_commit("Intentional failed candidate for restore")
             root=self.checkout/"addons"/name
             previous=set((root/".state-snapshots").iterdir())
-            self.cli("addon","update",name,"--safe-state",expected_error="Candidate failed and is stopped.")
-            fresh=set((root/".state-snapshots").iterdir())-previous
-            if len(fresh)!=1:
-                # Only types and relative names from disposable fixture.
-                for parent, dirs, files in os.walk(root/"state",followlinks=False):
-                    for entry in sorted(dirs+files):
-                        item=Path(parent)/entry
-                        mode=item.lstat().st_mode
-                        kind="directory" if stat.S_ISDIR(mode) else "file" if stat.S_ISREG(mode) else "symlink" if stat.S_ISLNK(mode) else "special"
-                        print("State entry:",kind,item.relative_to(root/"state"),flush=True)
+            try:
+                diagnostic=self.cli("addon","update",name,"--safe-state",expected_error="Candidate failed and is stopped.")
+                self.assertIn("Candidate diagnostic: missing required get_job",diagnostic)
+            finally:
+                fresh=set((root/".state-snapshots").iterdir())-previous
+                if len(fresh)!=1:
+                    # Only types and relative names from disposable fixture.
+                    for parent, dirs, files in os.walk(root/"state",followlinks=False):
+                        for entry in sorted(dirs+files):
+                            item=Path(parent)/entry
+                            mode=item.lstat().st_mode
+                            kind="directory" if stat.S_ISDIR(mode) else "file" if stat.S_ISREG(mode) else "symlink" if stat.S_ISLNK(mode) else "special"
+                            print("State entry:",kind,item.relative_to(root/"state"),flush=True)
             self.assertEqual(len(fresh),1,"Expected one completed snapshot before intentional candidate failure")
             snapshot=fresh.pop().name
             # The failure must leave the matching source and all owned services stopped.
@@ -267,7 +273,8 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             original_meta=meta.read_bytes()
             try:
                 meta.write_bytes(b"{}")
-                self.cli("addon","restore-state",name,snapshot,"--yes",expected_error="Snapshot verification failed (StateSnapshotError)")
+                diagnostic=self.cli("addon","restore-state",name,snapshot,"--yes",expected_error="Snapshot verification failed (StateSnapshotError)")
+                self.assertIn("Snapshot belongs to another add-on",diagnostic)
                 self.assertEqual(self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+name),"")
             finally:
                 meta.write_bytes(original_meta)

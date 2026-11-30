@@ -14,6 +14,15 @@ export SWITCHBOARD_POSTGRES_DB="sb_$(openssl rand -hex 16)"
 export SWITCHBOARD_POSTGRES_USER="$SWITCHBOARD_POSTGRES_DB"
 db="$SWITCHBOARD_POSTGRES_HOST"
 dc(){ timeout --foreground -k 10s 600s docker compose -f compose.addon.yaml -f compose.ci.yaml "$@" </dev/null; }
+wait_executor(){
+  local id="$1" started
+  for i in $(seq 1 40); do
+    started="$(docker inspect -f '{{.State.StartedAt}}' "$id")"
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$id")" == true ]] && docker logs --since "$started" "$id" 2>&1 | grep -q 'Executor connected'; then return 0; fi
+    sleep 1
+  done
+  echo 'Executor did not connect in current process lifecycle' >&2; return 1
+}
 wait_queue(){
   for i in $(seq 1 120); do
     local id
@@ -115,6 +124,7 @@ dc exec -T tasksrunner touch /codex/enable-executor
 dc restart tasksrunner
 dc exec -T tasksexecutor node runner-gate-smoke.mjs
 dc exec -T tasksrunner touch /tmp/switchboard-tasks-runner-enabled
+wait_executor "$(dc ps -q tasksexecutor)"
 dc exec -T tasksexecutor node executor-control.mjs enable
 dc exec -T tasks node executor-smoke.mjs
 dc exec -T tasksrunner sh -c 'test "$(find /artifacts -name metadata.json | wc -l)" -eq 4'
@@ -141,6 +151,7 @@ for i in $(seq 1 60); do
 done
 dc kill -s SIGKILL tasksexecutor
 dc up -d --no-deps tasksexecutor
+wait_executor "$(dc ps -q tasksexecutor)"
 sleep 5
 dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
 dc exec -T tasks node outage-job-smoke.mjs recover "$job"
@@ -172,11 +183,7 @@ for tool in claim_job complete_job fail_job; do
   [[ "$job" =~ ^[0-9a-f-]{36}$ ]]
   fault_container="$COMPOSE_PROJECT_NAME-fault-$tool"
   dc run -d --no-deps --name "$fault_container" -e "TEST_DROP_TOOL=$tool" tasksexecutor node /app/tests/ack-proxy.mjs >/dev/null
-  for i in $(seq 1 30); do
-    if docker logs "$fault_container" 2>&1 | grep -q 'Executor connected'; then break; fi
-    sleep 1
-  done
-  docker logs "$fault_container" 2>&1 | grep 'Executor connected'
+  wait_executor "$fault_container"
   docker exec "$fault_container" node executor-control.mjs enable
   for i in $(seq 1 40); do
     if docker exec "$fault_container" test -f /tmp/dropped-ack 2>/dev/null && docker logs "$fault_container" 2>&1 | grep -q 'Executor paused: outcome uncertain'; then break; fi
@@ -199,6 +206,7 @@ for tool in claim_job complete_job fail_job; do
   # then recreate the actual Executor service. Queue and runner remain enabled.
   docker kill "$fault_container" >/dev/null
   docker start "$fault_container" >/dev/null
+  wait_executor "$fault_container"
   sleep 5
   docker exec "$fault_container" node executor-control.mjs status | grep 'disabled'
   ack check "$tool" "$job"
@@ -207,6 +215,7 @@ for tool in claim_job complete_job fail_job; do
   docker rm -fv "$fault_container" >/dev/null
   fault_container=""
   dc up -d --no-deps --force-recreate tasksexecutor
+  wait_executor "$(dc ps -q tasksexecutor)"
   sleep 5
   dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
   ack check sentinel "$sentinel"
@@ -223,10 +232,7 @@ done
 echo 'Checking settlement interrupted before commit'
 job="$(ack seed precommit)"
 dc up -d --no-deps tasksexecutor
-for i in $(seq 1 30); do
-  if dc logs --no-color tasksexecutor 2>&1 | grep -q 'Executor connected'; then break; fi
-  sleep 1
-done
+wait_executor "$(dc ps -q tasksexecutor)"
 dc exec -T tasksexecutor node executor-control.mjs enable
 for i in $(seq 1 30); do
   if grep -q thread.started "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/events.jsonl" 2>/dev/null; then break; fi
@@ -246,13 +252,13 @@ done
 [[ "$locker" =~ ^[0-9]+$ ]]
 blocked=""
 for i in $(seq 1 200); do
-  blocked="$(sql "SELECT pid FROM pg_stat_activity WHERE usename='$SWITCHBOARD_POSTGRES_USER' AND $locker = ANY(pg_blocking_pids(pid)) AND query ~* 'update'")"
+  blocked="$(sql "SELECT pid FROM pg_stat_activity WHERE usename='$SWITCHBOARD_POSTGRES_USER' AND $locker = ANY(pg_blocking_pids(pid)) AND query ~* 'update' AND query ~* 'completed'")"
   [[ "$blocked" =~ ^[0-9]+$ ]] && break
   sleep 0.15
 done
 [[ "$blocked" =~ ^[0-9]+$ ]]
-[[ "$(sql "SELECT pg_terminate_backend($blocked)")" == t ]]
-[[ "$(sql "SELECT pg_terminate_backend($locker)")" == t ]]
+[[ "$(sql "SELECT pg_terminate_backend($blocked,5000)")" == t ]]
+[[ "$(sql "SELECT pg_terminate_backend($locker,5000)")" == t ]]
 wait "$locker_process" || true
 for i in $(seq 1 20); do
   if dc exec -T tasksexecutor node executor-control.mjs status | grep -q 'disabled'; then break; fi
@@ -273,6 +279,7 @@ echo 'PASS settlement DB backend disconnected before commit; attempt remains act
 # Prove explicit local approval actually resumes a previously disabled worker.
 sentinel="$(ack seed sentinel)"
 dc up -d --no-deps tasksexecutor
+wait_executor "$(dc ps -q tasksexecutor)"
 sleep 5
 ack check sentinel "$sentinel"
 dc exec -T tasksexecutor node executor-control.mjs enable
