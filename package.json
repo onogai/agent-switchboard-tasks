@@ -6,7 +6,7 @@
   "scripts": {
     "check": "tsc --noEmit",
     "build": "rm -rf dist && tsc && cp result.schema.json dist/result.schema.json && cp tests/mcp-catalog.json dist/tests/mcp-catalog.json",
-    "test": "node --test dist/tests/*.test.js"
+    "test": "node --test dist/tests/*.test.js tests/file-artifact-hook.test.mjs"
   },
   "dependencies": {
     "pg-boss": "12.40.0",
