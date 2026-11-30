@@ -6,14 +6,14 @@ import {errorCode} from './contracts.js';
 import {QueueError} from './db-config.js';
 
 const names={events:'events.jsonl',stderr:'stderr.log',final:'final.json',metadata:'metadata.json'} as const;
-const uint=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const uint=()=>z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const artifactShape={
   job_id:z.string().uuid(),
   artifact:z.enum(['events','stderr','final','metadata','session']),
-  attempt:uint.optional(),
-  offset:uint.default(0),
+  attempt:uint().optional(),
+  offset:uint().default(0),
   limit:z.number().int().min(1).max(500).default(50),
-  line_byte_offset:uint.default(0)
+  line_byte_offset:uint().default(0)
 };
 type Request=z.infer<z.ZodObject<typeof artifactShape>>;
 type Roots={artifacts:string,sessions:string,archived:string};
