@@ -4,9 +4,9 @@ name: Tasks
 icon: assets/icon.svg
 compose: compose.addon.yaml
 service: tasks
-services: tasks,tasksexecutor,tasksrunner
+services: tasks,tasksworker
 state_dirs: codexhome,artifacts
-secret_files: mcptoken,runnertoken
+secret_files: mcptoken,workertoken
 postgres: true
 mcp_auth: bearer
 mcp_port: 8776

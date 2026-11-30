@@ -18,11 +18,12 @@ function secret(name:string) {
 const fatal=(error:unknown):never=>{console.error('Tasks startup/runtime:',safeError(error));process.exit(1);};
 process.on('unhandledRejection',fatal);
 process.on('uncaughtException',fatal);
-let token:string,boss:PgBoss;
+const token=secret('MCP_TOKEN_FILE'),workerToken=secret('WORKER_TOKEN_FILE');
+if(token===workerToken)fatal(Error('MCP and Worker credentials must differ'));
+let boss:PgBoss;
 const queue = 'tasks2'; // persisted identity; do not rename
 try{
   disable(queueGate);
-  token=secret('MCP_TOKEN_FILE');
   boss=new PgBoss({...databaseConfig(),schedule:true,supervise:true,migrate:true});
   boss.on('error',error=>console.error('pg-boss:',safeError(error)));
   await boss.start();
@@ -53,6 +54,16 @@ const settle = async (fn:(name:string,id:{id:string,retryCount:number},data?:obj
   if (result.affected !== 1) throw new QueueError('Attempt not accepted');
   return result;
 };
+const claimJob = async()=>{
+  requireExecution();
+  const [j]=await boss.fetch<Payload>(queue,{batchSize:1,includeMetadata:true});
+  return {job:j?{id:j.id,retry_count:j.retryCount,data:j.data,priority:j.priority,heartbeat_seconds:j.heartbeatSeconds,started_on:j.startedOn,expire_in_seconds:j.expireInSeconds}:null};
+};
+const completeShape={...attempt,result:payload.default({})};
+const failShape={...attempt,error:z.string().min(1)};
+const heartbeatJob=(a:Attempt)=>settle((name,id)=>boss.touch(name,id),a);
+const completeJob=(a:Attempt & {result:Payload})=>settle(boss.complete.bind(boss),a,a.result);
+const failJob=(a:Attempt & {error:string})=>settle(boss.fail.bind(boss),a,{error:a.error});
 function createServer() {
   const s = new McpServer({name:'switchboard-tasks',version:'0.1.0'});
   const tool = <S extends z.ZodRawShape>(name:string, description:string, inputSchema:S, readOnlyHint:boolean, fn:(a:z.infer<z.ZodObject<S>>)=>Promise<unknown>|unknown) =>
@@ -75,14 +86,10 @@ function createServer() {
   tool('list_tasks','List scheduled Task definitions.',{},true,async()=>({tasks:await boss.getSchedules(queue)}));
   tool('get_task','Read one scheduled Task definition.',{key},true,async a=>({task:await boss.getSchedule(queue,a.key)??null}));
   tool('preview_task','Preview future occurrences without creating a schedule.',{cron:z.string().min(1),timezone:z.string().default('UTC'),count:z.number().int().min(1).max(20).default(5)},true,async a=>({occurrences:boss.previewSchedule(a.cron,{tz:a.timezone,count:a.count})}));
-  tool('claim_job','Claim one ready job; retain id and retry_count for all outcome calls.',{},false,async()=>{
-    requireExecution();
-    const [j]=await boss.fetch<Payload>(queue,{batchSize:1,includeMetadata:true});
-    return {job:j?{id:j.id,retry_count:j.retryCount,data:j.data,priority:j.priority,heartbeat_seconds:j.heartbeatSeconds,started_on:j.startedOn,expire_in_seconds:j.expireInSeconds}:null};
-  });
-  tool('heartbeat_job','Renew heartbeat for exact attempt, not absolute execution timeout.',attempt,false,a=>settle((name,id)=>boss.touch(name,id),a));
-  tool('complete_job','Complete exact attempt with structured result.',{...attempt,result:payload.default({})},false,a=>settle(boss.complete.bind(boss),a,a.result));
-  tool('fail_job','Fail exact attempt, subject to retry policy.',{...attempt,error:z.string().min(1)},false,a=>settle(boss.fail.bind(boss),a,{error:a.error}));
+  tool('claim_job','Claim one ready job; retain id and retry_count for all outcome calls.',{},false,claimJob);
+  tool('heartbeat_job','Renew heartbeat for exact attempt, not absolute execution timeout.',attempt,false,heartbeatJob);
+  tool('complete_job','Complete exact attempt with structured result.',completeShape,false,completeJob);
+  tool('fail_job','Fail exact attempt, subject to retry policy.',failShape,false,failJob);
   tool('get_job','Read stored job metadata and result.',{id:z.string().uuid()},true,async a=>({job:await boss.getJobById(queue,a.id)}));
   return s;
 }
@@ -94,13 +101,14 @@ app.get('/health',async(_req,res)=>{
   try {await boss.getSchedules(queue);res.json({ok:true});}
   catch {res.status(503).json({ok:false});}
 });
-app.use('/mcp',(req,res,next)=>{
+const authorize=(credential:string):express.RequestHandler=>(req,res,next)=>{
   const supplied=Buffer.from(req.get('authorization')??'');
-  const expected=Buffer.from('Bearer '+token);
+  const expected=Buffer.from('Bearer '+credential);
   if(supplied.length!==expected.length||!timingSafeEqual(supplied,expected))return res.status(401).json({error:'Unauthorized'});
   if(stopping)return res.status(503).end();
   next();
-});
+};
+app.use('/mcp',authorize(token));
 app.post('/mcp',express.json({limit:'1mb'}),async(req,res)=>{
   const s=createServer();
   const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
@@ -109,7 +117,21 @@ app.post('/mcp',express.json({limit:'1mb'}),async(req,res)=>{
   catch(e){console.error('MCP:',safeError(e));if(!res.headersSent)res.status(500).json({jsonrpc:'2.0',id:null,error:{code:-32603,message:'Internal error'}});}
 });
 app.all('/mcp',(_req,res)=>res.status(405).end());
-const rejectRequest:ErrorRequestHandler=(_error,_req,res,_next)=>{console.error('MCP request rejected');if(!res.headersSent)res.status(400).json({error:'Invalid request'});};
+// Only these four routes accept the Worker credential; no MCP or admin dispatch.
+app.use('/worker',authorize(workerToken));
+const workerRoute=<S extends z.ZodRawShape>(path:string,shape:S,fn:(a:z.infer<z.ZodObject<S>>)=>Promise<unknown>)=>{
+  app.post('/worker/'+path,express.json({limit:'1mb'}),async(req,res)=>{
+    const parsed=z.object(shape).safeParse(req.body);
+    if(!parsed.success)return res.status(400).json({error:'Invalid request'});
+    try{res.json(await fn(parsed.data));}
+    catch(e){res.status(e instanceof QueueError?409:503).json({error:safeError(e)});}
+  });
+};
+workerRoute('claim',{},claimJob);
+workerRoute('heartbeat',attempt,heartbeatJob);
+workerRoute('complete',completeShape,completeJob);
+workerRoute('fail',failShape,failJob);
+const rejectRequest:ErrorRequestHandler=(_error,_req,res,_next)=>{console.error('Tasks request rejected');if(!res.headersSent)res.status(400).json({error:'Invalid request'});};
 app.use(rejectRequest);
 const http=app.listen(8776,'0.0.0.0',()=>console.log('Tasks MCP ready; execution disabled'));
 async function stop(){

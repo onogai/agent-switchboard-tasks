@@ -3,17 +3,17 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {queueGate,runnerGate,executorGate,enable,disable,enabled} from '../runtime-gate.js';
-test('Executor activation is independent from queue and runner, and fail-closed',()=>{
-  assert.equal(new Set([queueGate,runnerGate,executorGate]).size,3);
+import {queueGate,executorGate,enable,disable,enabled} from '../runtime-gate.js';
+test('Executor activation is independent from queue and fail-closed',()=>{
+  assert.equal(new Set([queueGate,executorGate]).size,2);
   assert.match(executorGate,/^\/tmp\//);
   const dir=mkdtempSync(join(tmpdir(),'tasks-gate-test-'));
   try{
-    const q=join(dir,'queue'),r=join(dir,'runner'),e=join(dir,'executor');
-    enable(q);enable(r);enable(e);
+    const q=join(dir,'queue'),e=join(dir,'executor');
+    enable(q);enable(e);
     assert.equal(statSync(e).mode&0o777,0o600);
     disable(e);disable(e);
-    assert(enabled(q)&&enabled(r)&&!enabled(e));
+    assert(enabled(q)&&!enabled(e));
     enable(e);assert(enabled(e));
     disable(e);assert(!enabled(e));
   }finally{rmSync(dir,{recursive:true,force:true});}

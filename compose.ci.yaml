@@ -2,9 +2,6 @@ services:
   tasks:
     build:
       target: test
-  tasksexecutor:
-    build:
-      target: test
-  tasksrunner:
+  tasksworker:
     build:
       target: test
