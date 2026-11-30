@@ -21,7 +21,7 @@ wait_executor(){
     if [[ "$(docker inspect -f '{{.State.Running}}' "$id")" == true ]] && docker logs --since "$started" "$id" 2>&1 | grep -q 'Worker ready'; then return 0; fi
     sleep 1
   done
-  echo 'Executor did not connect in current process lifecycle' >&2; return 1
+  echo 'Worker did not start in current process lifecycle' >&2; return 1
 }
 wait_queue(){
   for i in $(seq 1 120); do
@@ -162,7 +162,7 @@ for i in $(seq 1 25); do
   if [[ -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json" ]]; then break; fi
   sleep 1
 done
-# Runner connection abort must cancel the synthetic process, not report clean success.
+# Lost heartbeat must cancel the synthetic process, not report clean success.
 python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["status"]=="failed" and "Cancelled" in m["summary"]' "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
 dc exec -T tasksworker node executor-control.js status | grep 'disabled'
 docker start "$db" >/dev/null
@@ -191,7 +191,7 @@ wait_queue
 dc up -d --wait --wait-timeout 180
 dc exec -T tasks node gate-smoke.js
 dc exec -T tasks node availability-smoke.js recover
-echo 'PASS standalone startup, queue, executor, gate, idle outage and restart checks'
+echo 'PASS standalone startup, queue, Worker, gate, idle outage and restart checks'
 
 # Deterministic lost acknowledgements after real queue commits. A proxy is
 # test-only, loopback-bound within an isolated one-off Executor container.

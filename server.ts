@@ -56,10 +56,10 @@ const settle = async (fn:(name:string,id:{id:string,retryCount:number},data?:obj
   return result;
 };
 const claimJob = async()=>{
-    requireExecution();
-    const [j]=await boss.fetch<Payload>(queue,{batchSize:1,includeMetadata:true});
-    return {job:j?{id:j.id,retry_count:j.retryCount,data:j.data,priority:j.priority,heartbeat_seconds:j.heartbeatSeconds,started_on:j.startedOn,expire_in_seconds:j.expireInSeconds}:null};
-  };
+  requireExecution();
+  const [j]=await boss.fetch<Payload>(queue,{batchSize:1,includeMetadata:true});
+  return {job:j?{id:j.id,retry_count:j.retryCount,data:j.data,priority:j.priority,heartbeat_seconds:j.heartbeatSeconds,started_on:j.startedOn,expire_in_seconds:j.expireInSeconds}:null};
+};
 const completeShape={...attempt,result:payload.default({})};
 const failShape={...attempt,error:z.string().min(1)};
 const heartbeatJob=(a:Attempt)=>settle((name,id)=>boss.touch(name,id),a);
