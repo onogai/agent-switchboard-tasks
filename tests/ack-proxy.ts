@@ -16,7 +16,7 @@ const proxy=http.createServer(async(req,res)=>{
     const headers:Record<string,string>={};
     for(const [k,v] of Object.entries(req.headers)){if(v!==undefined)headers[k]=Array.isArray(v)?v.join(', '):v;}
     delete headers.host;delete headers.connection;delete headers['transfer-encoding'];delete headers['content-length'];
-    const upstreamResponse=await fetch(upstream+(req.url??''),{method:req.method,headers,body:req.method==='POST'?body:undefined,signal:AbortSignal.timeout(15000)});
+    const upstreamResponse=await fetch(req.url==='/health'?new URL('/health',upstream):upstream+(req.url??''),{method:req.method,headers,body:req.method==='POST'?body:undefined,signal:AbortSignal.timeout(15000)});
     const data=Buffer.from(await upstreamResponse.arrayBuffer());
     // Drop only a successful tool result. This is a real committed DB outcome,
     // not a fake RPC reply or artificial pg-boss result.
@@ -32,7 +32,7 @@ const proxy=http.createServer(async(req,res)=>{
   }catch{if(!res.headersSent)res.writeHead(502);res.end();}
 });
 await new Promise<void>(resolve=>proxy.listen(18779,'127.0.0.1',resolve));
-const child=spawn(process.execPath,['worker.js'],{stdio:'inherit',env:{...process.env,WORKER_URL:'http://127.0.0.1:18779'}});
+const child=spawn('/app/worker-entry.sh',[],{stdio:'inherit',env:{...process.env,WORKER_URL:'http://127.0.0.1:18779'}});
 process.on('SIGTERM',()=>child.kill('SIGTERM'));
 process.on('SIGINT',()=>child.kill('SIGINT'));
 child.on('exit',code=>{proxy.close();process.exit(code??1);});

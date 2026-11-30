@@ -8,7 +8,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import {databaseConfig,safeError,QueueError} from './db-config.js';
-import {queueGate,enabled,disable} from './runtime-gate.js';
+import {coreBlock,queueBlock,claimBlockedPrefix,recoveryCommand} from './runtime-gate.js';
 import {artifactShape,getJobArtifact} from './job-artifacts.js';
 
 function secret(name:string) {
@@ -24,7 +24,6 @@ if(token===workerToken)fatal(Error('MCP and Worker credentials must differ'));
 let boss:PgBoss;
 const queue = 'tasks2'; // persisted identity; do not rename
 try{
-  disable(queueGate);
   boss=new PgBoss({...databaseConfig(),schedule:true,supervise:true,migrate:true});
   boss.on('error',error=>console.error('pg-boss:',safeError(error)));
   await boss.start();
@@ -33,7 +32,17 @@ try{
     retentionSeconds:86400,deleteAfterSeconds:604800
   });
 }catch(error){fatal(error);}
-const requireExecution=()=>{if(!enabled(queueGate))throw new QueueError('Queue execution disabled; operator approval required');};
+let lastBlock:string|null=null;
+const requireClaim=()=>{
+  const reason=queueBlock();
+  if(reason!==lastBlock){
+    if(reason)console.error('Queue claims blocked:',reason,'; recovery if required:',recoveryCommand());
+    else console.log('Queue claims enabled');
+    lastBlock=reason;
+  }
+  if(reason)throw new QueueError(claimBlockedPrefix+reason);
+};
+const requireSettlement=()=>{const reason=coreBlock();if(reason)throw new QueueError('Queue settlement blocked: '+reason);};
 const opts = {
   priority: z.number().int().min(0).max(100).default(0),
   retry_limit: z.number().int().min(0).max(10).default(1),
@@ -50,13 +59,13 @@ const jobOptions = (a:z.infer<z.ZodObject<typeof opts>>):SendOptions => ({
 const reply = (value:unknown) => ({content:[{type:'text' as const,text:JSON.stringify(value)}]});
 const key = z.string().min(1).max(100);
 const settle = async (fn:(name:string,id:{id:string,retryCount:number},data?:object)=>Promise<CommandResponse>, a:Attempt, data?:object) => {
-  requireExecution();
+  requireSettlement();
   const result = await fn(queue, {id:a.id,retryCount:a.retry_count}, ...(data === undefined ? [] : [data]));
   if (result.affected !== 1) throw new QueueError('Attempt not accepted');
   return result;
 };
 const claimJob = async()=>{
-  requireExecution();
+  requireClaim();
   const [j]=await boss.fetch<Payload>(queue,{batchSize:1,includeMetadata:true});
   return {job:j?{id:j.id,retry_count:j.retryCount,data:j.data,priority:j.priority,heartbeat_seconds:j.heartbeatSeconds,started_on:j.startedOn,expire_in_seconds:j.expireInSeconds}:null};
 };
@@ -159,7 +168,11 @@ workerRoute('complete',completeShape,completeJob);
 workerRoute('fail',failShape,failJob);
 const rejectRequest:ErrorRequestHandler=(_error,_req,res,_next)=>{console.error('Tasks request rejected');if(!res.headersSent)res.status(400).json({error:'Invalid request'});};
 app.use(rejectRequest);
-const http=app.listen(8776,'0.0.0.0',()=>console.log('Tasks MCP ready; execution disabled'));
+const http=app.listen(8776,'0.0.0.0',()=>{
+  lastBlock=queueBlock();
+  console.log('Tasks MCP ready; Queue claims:',lastBlock||'enabled');
+  if(lastBlock&&lastBlock!=='Operator pause')console.error('Recovery if required:',recoveryCommand());
+});
 async function stop(){
   if(stopping)return;
   stopping=true;

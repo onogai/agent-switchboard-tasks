@@ -14,9 +14,10 @@ WORKDIR /app
 COPY --chmod=0644 package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm install --global --no-audit --no-fund @openai/codex@0.172.0 && codex --version
 COPY --from=build --chmod=0644 /src/dist/worker.js /src/dist/executor.js /src/dist/executor-control.js /src/dist/codex-runner.js /src/dist/contracts.js /src/dist/result.schema.json /src/dist/auth.js /src/dist/runtime-gate.js ./
-RUN chmod 0755 /app
+COPY --chmod=0555 worker-entry.sh /app/worker-entry.sh
+RUN chmod 0755 /app && command -v flock
 USER 10001:10001
-CMD ["node","worker.js"]
+CMD ["/app/worker-entry.sh"]
 
 FROM worker-base AS test
 COPY --from=build --chmod=0644 /src/dist/tests/ack-proxy.js ./tests/ack-proxy.js

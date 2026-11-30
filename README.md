@@ -10,13 +10,13 @@ The Worker uses authenticated POST `/worker/claim`, `/worker/heartbeat`, `/worke
 
 ## Installation and authentication
 
-Requires Core schema-v2 PostgreSQL, offline restore, nested state-directory support and writable-state tmpfs child support (Core PR #167). After release approval, from the Core checkout:
+Requires Core with the read-only managed lifecycle fence (Core PR #168), schema-v2 PostgreSQL, offline restore, nested state directories and writable-state tmpfs child support. After release approval, from the Core checkout:
 
 ```sh
 ./switchboard addon https://github.com/onogai/agent-switchboard-tasks.git --target production --name tasks
 ```
 
-For a disposable installation of this PR before merge, add `--ref feat/simplify-worker` and use an available instance name. Do not update an existing installation across changed service/secret inventory. Preserve archived legacy data; no purge or automatic migration. Approve discovered MCP tools in Manager for the intended profiles. No production schedules are installed by default.
+For a disposable installation of this PR before merge, add `--ref feat/automatic-runtime-resume` and use an available instance name. Do not update an existing installation across changed service/secret inventory. Preserve archived legacy data; no purge or automatic migration. Approve discovered MCP tools in Manager for the intended profiles. No production schedules are installed by default.
 
 For the instance named `tasks`, authenticate the Worker (interactive terminal):
 
@@ -28,18 +28,23 @@ docker exec -it "$worker" node auth.js mcp https://YOUR-SWITCHBOARD/mcp/unattend
 docker exec -it "$worker" node auth.js status
 ```
 
-Open the printed OAuth authorization URL in a local browser and paste the final localhost redirect into the helper's terminal. The existing helper checks listener origin and OAuth state; never paste codes into chat. Reauthorize an existing MCP server with `node auth.js mcp`. Configure model/effort, enabled tools and restricted unattended grants in private Codex configuration before enabling execution.
+Open the printed OAuth authorization URL in a local browser and paste the final localhost redirect into the helper's terminal. The existing helper checks listener origin and OAuth state; never paste codes into chat. Reauthorize an existing MCP server with `node auth.js mcp`. Configure model/effort, enabled tools and restricted unattended grants in private Codex configuration. Execution resumes automatically once the configured runtime is ready.
 
 ```sh
-docker exec "$queue" node queue-control.js enable
-docker exec -it "$worker" node auth.js enable
-# Pause new local claims:
-docker exec "$worker" node auth.js disable
-# Pause all claims/settlement after draining or reconciling attempts:
+# Optional deliberate pause/resume; not needed after normal startup or update.
+docker exec "$worker" node executor-control.js disable
 docker exec "$queue" node queue-control.js disable
+docker exec "$queue" node queue-control.js enable
+docker exec "$worker" node executor-control.js enable
 ```
 
-`node executor-control.js enable|disable|status` controls the same Worker gate as auth.js, not a separate gate. Both queue and Worker gates are temporary and disabled on process startup. The Worker checks login readiness before claiming. If claim, heartbeat or settlement is uncertain it pauses for operator reconciliation; no blind replay. Restore using Core offline restore and explicit resume, then reapprove queue and Worker as needed. External workers must be stopped before restoring.
+Queue and Worker are enabled by default; ordinary restart, reboot and successful update preserve operator intent. The old container-local enable markers are ignored on upgrade. Pauses are persistent and prevent new claims, not exact-attempt heartbeat or settlement. Worker waits for both Codex account login and an enabled, OAuth-authorized Switchboard MCP server (`codex mcp list --json`). Missing readiness is not a pause. Positive readiness is cached for up to 30 seconds; the CLI's reported OAuth status is a credential-readiness check, not a live tool-call authorization test. The Worker records one durable in-flight operation before claim and clears it only after an acknowledged empty claim or settlement. A surviving marker or ambiguous response blocks new claims from both local and external workers. Logs identify the cause and the installed recovery script. After reviewing previous execution, the job state and external effects, run from the Core checkout:
+
+```sh
+./addons/tasks/source/recover.sh
+```
+
+With no local recovery required, the script exits successfully without changing containers; a failed status check exits nonzero. For an unresolved operation, the script requests explicit reconciliation confirmation, stops the local Worker, acknowledges the marker, and starts the Worker again. Deliberate pauses are preserved. It does not clear a Core fence. For failed managed updates or restores follow the printed existing Core recovery command. Core approval remains necessary; never restart external workers before reconciling their attempts. No retry or model execution is replayed by the script itself. Native pg-boss lease expiration/retry behavior is unchanged.
 
 ## MCP tools and jobs
 
@@ -79,9 +84,9 @@ rm -rf -- addons/tasks/state/codexhome/tmp
 ./switchboard addon update tasks --safe-state
 ```
 
-Keep the Worker and queue gates disabled until the update finishes. The temporary directory is regenerated inside the container; the snapshot symlink policy remains unchanged.
+The temporary directory is regenerated inside the container; the snapshot symlink policy remains unchanged. The Core lifecycle fence blocks candidate claims until update validation and commit; no routine enable is required.
 
-The Tasks service mounts only those two native directories and artifacts read-only; it does not mount the rest of codexhome, auth or config. The service and secret inventories are unchanged. After updating, approve the new tool for the interactive profile only and explicitly re-enable queue/Worker as usual.
+The Tasks service mounts only those two native directories and artifacts read-only; it does not mount the rest of codexhome, auth or config. The service and secret inventories are unchanged. Keep the artifact tool granted only to the interactive profile. Existing grants and operator intent are retained.
 
 ## Tests
 
