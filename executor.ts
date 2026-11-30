@@ -1,40 +1,35 @@
-import {requiredEnv,mcpText,parseResponse,readinessSchema,runnerResultSchema,type ClaimedJob,type Payload,type ToolName} from './contracts.js';
+import {requiredEnv,parseResponse,runnerResultSchema,type ClaimedJob,type Payload,type RunnerRequest,type RunnerResult} from './contracts.js';
 import { readFileSync } from 'node:fs';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {executorGate,enabled,disable} from './runtime-gate.js';
-// Clear authorization before connecting or polling, including after a crash.
+export interface Runner {
+  ready():Promise<{ready:boolean,reason?:string}>;
+  run(request:RunnerRequest & {signal:AbortSignal}):Promise<RunnerResult>;
+}
+export async function runExecutor(runner:Runner){
 disable(executorGate);
-const mcpToken=readFileSync(requiredEnv('MCP_TOKEN_FILE'),'utf8').trim();
-const runnerToken=readFileSync(requiredEnv('RUNNER_TOKEN_FILE'),'utf8').trim();
-const runnerURL=requiredEnv('RUNNER_URL');
-const client=new Client({name:'tasks-executor',version:'0.1.0'});
-const transport=new StreamableHTTPClientTransport(new URL(requiredEnv('MCP_URL')),{requestInit:{headers:{Authorization:'Bearer '+mcpToken}}});
+const token=readFileSync(requiredEnv('WORKER_TOKEN_FILE'),'utf8').trim();
+const base=requiredEnv('WORKER_URL');
+type WorkerOperation='claim_job'|'heartbeat_job'|'complete_job'|'fail_job';
 let stopping=false,current:AbortController|null=null;
 function fence(){disable(executorGate);console.error('Executor paused: outcome uncertain; reconcile and explicitly enable executor');}
 const stop=()=>{stopping=true;current?.abort();};
 process.on('SIGTERM',stop);process.on('SIGINT',stop);
-async function call<N extends ToolName>(name:N,args:Payload={}){
-  const r=await client.callTool({name,arguments:args},undefined,{timeout:3000});
-  const message=mcpText(r);
-  if(message.isError){
-    // A positive, explicit refusal to claim is not an ambiguous outcome.
-    if(name==='claim_job'&&message.text==='Queue execution disabled; operator approval required')return parseResponse(name,'{"job":null}');
+async function call<N extends WorkerOperation>(name:N,args:Payload={}){
+  const r=await fetch(base+'/'+name.replace('_job',''),{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(args),signal:AbortSignal.timeout(3000)});
+  const body=await r.text();
+  if(!r.ok){
+    if(name==='claim_job'&&r.status===409&&JSON.parse(body).error==='Queue execution disabled; operator approval required')return parseResponse(name,'{"job":null}');
     throw Error('Queue rejected '+name);
   }
-  return parseResponse(name,message.text);
+  return parseResponse(name,body);
 }
 let lastReadiness:string|null=null;
 async function ready(){
-  let state;
-  try{
-    const r=await fetch(runnerURL+'/ready',{headers:{Authorization:'Bearer '+runnerToken},signal:AbortSignal.timeout(7000)});
-    state=r.ok?readinessSchema.parse(await r.json()):{ready:false,reason:'http_'+r.status};
-  }catch{state={ready:false,reason:'runner_unreachable'};}
+  const state=await runner.ready();
   const label=state.ready?'ready':(state.reason||'not_ready');
   if(label!==lastReadiness){console.log('Runner readiness:',label);lastReadiness=label;}
-  return state.ready===true;
+  return state.ready;
 }
 async function execute(job:ClaimedJob){
   const attempt={id:job.id,retry_count:job.retry_count};
@@ -55,9 +50,7 @@ async function execute(job:ClaimedJob){
   })();
   try{
     if(!Number.isFinite(deadline)||deadline<=Date.now())throw Error('Job deadline already elapsed');
-    const res=await fetch(runnerURL+'/run',{method:'POST',headers:{Authorization:'Bearer '+runnerToken,'Content-Type':'application/json'},body:JSON.stringify({job,deadline}),signal:AbortSignal.any([abort.signal,AbortSignal.timeout(Math.max(1,deadline-Date.now()+4000))])});
-    if(!res.ok)throw Error('Runner state uncertain: HTTP '+res.status);
-    const result=runnerResultSchema.parse(await res.json());
+    const result=runnerResultSchema.parse(await runner.run({job,deadline,signal:abort.signal}));
     if(!['succeeded','failed'].includes(result.status)||typeof result.summary!=='string')throw Error('Invalid runner response');
     if(heartbeatLost||stopping)return;
     if(result.status==='succeeded')await call('complete_job',{...attempt,result});
@@ -71,8 +64,7 @@ async function execute(job:ClaimedJob){
   }finally{done=true;hbStop.abort();await heartbeat;current=null;}
 }
 try{
-  await client.connect(transport,{timeout:10000});
-  console.log('Executor connected; execution disabled until operator approval');
+  console.log('Worker ready; execution disabled until operator approval');
   while(!stopping){
     if(enabled(executorGate)&&await ready()&&!stopping&&enabled(executorGate)){
       try{
@@ -82,4 +74,5 @@ try{
     }
     if(!stopping)await sleep(2000);
   }
-}finally{await client.close();}
+}finally{process.off('SIGTERM',stop);process.off('SIGINT',stop);}
+}

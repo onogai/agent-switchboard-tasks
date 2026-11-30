@@ -1,14 +1,14 @@
 // Operator-only interactive helper; callback codes never appear in command arguments.
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline/promises';
-import {runnerGate,enabled,enable,disable} from './runtime-gate.js';
+import {executorGate,enabled,enable,disable} from './runtime-gate.js';
 import {Writable} from 'node:stream';
 
 const [action,url,...rest]=process.argv.slice(2);
 const home=process.env.CODEX_HOME;
 if(!home||rest.length)throw Error('Invalid arguments or missing CODEX_HOME');
-const flag=runnerGate;
-const binary='codex';
+const flag=executorGate;
+const binary=process.env.CODEX_BIN||'codex';
 function cli(args:string[]):Promise<number>{
   return new Promise<number>((resolve,reject)=>{
     const p=spawn(binary,args,{stdio:'inherit'});

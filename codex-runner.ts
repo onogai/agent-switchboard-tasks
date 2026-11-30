@@ -1,5 +1,8 @@
 import {errorCode,eventSchema,finalResultSchema,savedSessionSchema,type RunnerRequest,type RunnerResult,type Usage} from './contracts.js';
-import { spawn } from 'node:child_process';
+import { spawn,execFile } from 'node:child_process';
+import {promisify} from 'node:util';
+import {requiredEnv} from './contracts.js';
+import type {Runner} from './executor.js';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -106,4 +109,22 @@ export async function runCodex({job,deadline,signal,binary='codex',home,artifact
   const result=finish(answer.status,answer.summary,code);
   if(sessionFile&&sessionId&&answer.status==='succeeded')atomic(sessionFile,{session_id:sessionId});
   return result;
+}
+
+export function createCodexRunner():Runner {
+  const home=requiredEnv('CODEX_HOME'),artifacts=requiredEnv('ARTIFACTS_DIR');
+  const binary=process.env.CODEX_BIN||'codex';
+  const exec=promisify(execFile);
+  let loginUntil=0;
+  return {
+    async ready(){
+      if(Date.now()<loginUntil)return {ready:true};
+      try{
+        await exec(binary,['login','status'],{timeout:5000,maxBuffer:65536,env:{PATH:process.env.PATH,HOME:process.env.HOME,CODEX_HOME:home}});
+        loginUntil=Date.now()+30000;
+        return {ready:true};
+      }catch{return {ready:false,reason:'codex_login_unavailable'};}
+    },
+    run:request=>runCodex({...request,binary,home,artifacts})
+  };
 }
