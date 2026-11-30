@@ -10,7 +10,7 @@ The Worker uses authenticated POST `/worker/claim`, `/worker/heartbeat`, `/worke
 
 ## Installation and authentication
 
-Requires Core schema-v2 PostgreSQL and offline restore (accepted Core `bc56ca01381004906203fda5f9535f048bd14c01`). After release approval, from the Core checkout:
+Requires Core schema-v2 PostgreSQL, offline restore, and nested state-directory support (Core PR #167). After release approval, from the Core checkout:
 
 ```sh
 ./switchboard addon https://github.com/onogai/agent-switchboard-tasks.git --target production --name tasks
@@ -66,16 +66,15 @@ Returns job_id, attempt, artifact, raw UTF-8 text (with original line endings), 
 
 Session reads use the recorded session UUID (metadata, or thread.started for an unfinished attempt). Codex 0.172.0 stores dated rollout JSONL files in sessions and flat archived_sessions, including compressed .jsonl.zst rollouts. A resumed session is shared growing native history, **not** an isolated per-Job trace. Missing/unpersisted or ambiguous sessions are reported explicitly. No database, copied history, or generic filesystem access is added.
 
-### Upgrade prerequisite (current Core)
+### Installation and update
 
-Core currently rejects nonexistent nested bind sources. Before updating an **existing** installation, as the owner of the add-on state, create the two native directories if absent (existing files are untouched):
+Requires Core with support for explicitly declared nested `state_dirs` ([Core PR #167](https://github.com/onogai/agent-switchboard/pull/167)). Core creates `codexhome/sessions` and `codexhome/archived_sessions` privately during fresh installation or additive state-directory update. Existing files and authentication are preserved. No manual mkdir or history migration.
 
 ```sh
-mkdir -p -m 700 addons/tasks/state/codexhome/{sessions,archived_sessions}
 ./switchboard addon update tasks --safe-state
 ```
 
-The Tasks service receives only those directories and artifacts, read-only; it does not mount the rest of codexhome, auth or config. The manifest's service and secret inventories are unchanged. Fresh managed installs require Core to provision these nested directories before Compose validation; this is a separate Core limitation, not a reason to mount all of codexhome. Until Core supports that, install the previous revision and then update using the commands above. After updating, approve the new tool and explicitly re-enable queue/Worker as usual. Do not purge or move historical files.
+The Tasks service mounts only those two native directories and artifacts read-only; it does not mount the rest of codexhome, auth or config. The service and secret inventories are unchanged. After updating, approve the new tool for the interactive profile only and explicitly re-enable queue/Worker as usual.
 
 ## Tests
 

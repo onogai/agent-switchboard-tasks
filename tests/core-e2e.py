@@ -14,7 +14,7 @@ import tarfile
 import unittest
 import time
 
-PIN = "bc56ca01381004906203fda5f9535f048bd14c01"
+PIN = "6b96dde99e38e14335f213525f0fd93cc24c748b"
 PRE_ARTIFACTS = "a080e14d5c996a262aaa2f223a1dac6b77bfc2a6"
 ROOT = Path(__file__).resolve().parents[1]
 CORE = Path(os.environ["TASKS_CORE_CHECKOUT"]).resolve()
@@ -157,10 +157,13 @@ print('RESULT='+json.dumps(asyncio.run(run())))
         self.assertFalse(result["denied"]);self.assertFalse(result["error"])
         return json.loads(result["text"][0])
 
-    def install_tasks(self,target,name):
+    def install_tasks(self,target,name,*,artifacts=False):
         self.cli("addon",harness.FIXTURE_URL,"--target",target,"--name",name)
         records={t["upstream_name"]:t for t in self.tools(target,name)}
-        self.assertEqual(set(records),{"create_job","upsert_task","get_task","delete_task","list_tasks","preview_task","claim_job","heartbeat_job","complete_job","fail_job","get_job","list_jobs"})
+        expected={"create_job","upsert_task","get_task","delete_task","list_tasks","preview_task","claim_job","heartbeat_job","complete_job","fail_job","get_job","list_jobs"}
+        if artifacts:
+            expected.add("get_job_artifact")
+        self.assertEqual(set(records),expected)
         for record in records.values():
             self.assertEqual(record["status"],"review")
             self.assertEqual(record["grants"],[])
@@ -169,6 +172,8 @@ print('RESULT='+json.dumps(asyncio.run(run())))
         self.assertTrue(self.raw(target,records["claim_job"])["error"])
         self.assertTrue(self.raw(target,records["list_tasks"],profile="unattended")["denied"])
         self.assertTrue(self.raw(target,records["list_jobs"],profile="unattended")["denied"])
+        if artifacts:
+            self.assertTrue(self.raw(target,records["get_job_artifact"],profile="unattended")["denied"])
         print("PASS Registry discovery, review, grant and denied unattended:", target, name, flush=True)
         return records
 
@@ -212,9 +217,8 @@ print('RESULT='+json.dumps(asyncio.run(run())))
                      'import {createRequire} from "node:module"; import {databaseConfig} from "./db-config.js"; import assert from "node:assert/strict"; const {Client}=createRequire(import.meta.resolve("pg-boss"))("pg"); const c=new Client({...databaseConfig(),database:process.argv[1]}); await assert.rejects(()=>c.connect()); await c.end();',
                      ident[0]["database"])
             print("PASS independent allocations, Registry routing and denied cross-DB access",flush=True)
-            # Reuse a representative pre-update artifact and native session.
-            # The old release owns these files; Core currently requires the
-            # nested bind sources to exist before validating the candidate.
+            # Reuse representative pre-update artifacts and native history.
+            # Leave archived_sessions absent to prove automatic provisioning.
             root=self.checkout/"addons"/name
             old_job=self.call(target,records["list_jobs"])["jobs"][0]["id"]
             session="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
@@ -225,12 +229,15 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             home=root/"state"/"codexhome"
             day=home/"sessions"/"2026"/"11"/"30"
             day.mkdir(mode=0o700,parents=True)
-            (home/"archived_sessions").mkdir(mode=0o700,exist_ok=True)
+            self.assertFalse((home/"archived_sessions").exists())
             native=json.dumps({"type":"session_meta","payload":{"id":session}})+"\n"
             (day/("rollout-2026-11-30T12-30-00-"+session+".jsonl")).write_text(native)
             (home/"auth.json").write_text("fixture-only-private")
             self.fixture_revision("HEAD")
+            self.cli("addon","update",name,"--safe-state","--dry-run")
+            self.assertFalse((home/"archived_sessions").exists())
             self.cli("addon","update",name,"--safe-state")
+            self.assertTrue((home/"archived_sessions").is_dir())
             self.assertEqual(self.identity(name),ident)
             after={t["upstream_name"]:t for t in self.tools(target,name)}
             for upstream,record in records.items():
@@ -250,6 +257,15 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.svc(name,"tasks","sh","-ec","test ! -e /codex; test ! -e /codex-sessions/auth.json; ! touch /artifacts/probe 2>/dev/null; ! touch /codex-sessions/probe 2>/dev/null")
             records=after
             print("PASS managed artifact update, existing files, isolated mounts and interactive grant",flush=True)
+            # The previous peer is already installed and its identity was
+            # checked. Reinstall the peer from the new package to exercise
+            # fresh provisioning without any manual state preparation.
+            self.cli("addon","uninstall",peer,"--yes","--purge-data","--confirm-purge",peer)
+            fresh=self.install_tasks(target,peer,artifacts=True)
+            self.svc(peer,"tasks","sh","-ec","test -d /codex-sessions; test -d /codex-archived-sessions; test ! -e /codex")
+            self.assertTrue(self.raw(target,fresh["get_job_artifact"],args)["error"])
+            self.assertTrue(self.raw(target,fresh["get_job_artifact"],args,profile="unattended")["denied"])
+            print("PASS fresh managed artifact installation without manual mkdir",flush=True)
             print("PASS safe-state update, stable identity and Registry grants",flush=True)
             # Snapshot with enabled runtime, a claimed job and a queued job.
             # No model execution or real credentials; independent synthetic worker.

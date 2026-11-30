@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CORE_PIN="bc56ca01381004906203fda5f9535f048bd14c01"
+CORE_PIN="6b96dde99e38e14335f213525f0fd93cc24c748b"
 : "${TASKS_CORE_CHECKOUT:?Set TASKS_CORE_CHECKOUT to the clean accepted Core checkout}"
 : "${TASKS_EXPECTED_SHA:?Set TASKS_EXPECTED_SHA to the exact Tasks test commit}"
 : "${TASKS_LOG_DIR:?Set TASKS_LOG_DIR to a new directory outside both checkouts}"
@@ -80,7 +80,7 @@ if empty_daemon; then
       echo "core-e2e-$i BLOCKED: residual Docker resources" | tee -a "$LOG/results.log"; fail=1; break
     fi
     stage "core-e2e-$i" python3 -B "$ROOT/tests/core-e2e.py"
-    for expected in 'PASS managed artifact update' 'PASS offline restore and explicit resume' 'PASS failed update, real snapshot restore' 'PASS independent external worker quiesced' 'PASS old external attempt rejected' 'PASS interrupted restore after mutation' 'PASS explicit post-restore approval' 'Ran 1 test'; do
+    for expected in 'PASS managed artifact update' 'PASS fresh managed artifact installation without manual mkdir' 'PASS offline restore and explicit resume' 'PASS failed update, real snapshot restore' 'PASS independent external worker quiesced' 'PASS old external attempt rejected' 'PASS interrupted restore after mutation' 'PASS explicit post-restore approval' 'Ran 1 test'; do
       if ! grep -Fq "$expected" "$LOG/core-e2e-$i.log"; then echo "Missing core-e2e-$i evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
     done
   done
