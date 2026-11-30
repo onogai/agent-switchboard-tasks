@@ -18,7 +18,7 @@ wait_executor(){
   local id="$1" started
   for i in $(seq 1 40); do
     started="$(docker inspect -f '{{.State.StartedAt}}' "$id")"
-    if [[ "$(docker inspect -f '{{.State.Running}}' "$id")" == true ]] && docker logs --since "$started" "$id" 2>&1 | grep -q 'Executor connected'; then return 0; fi
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$id")" == true ]] && docker logs --since "$started" "$id" 2>&1 | grep -q 'Worker ready'; then return 0; fi
     sleep 1
   done
   echo 'Executor did not connect in current process lifecycle' >&2; return 1
@@ -37,7 +37,7 @@ cleanup(){ local rc=$?; if [[ "$rc" != 0 ]]; then echo "Standalone failed, sanit
 trap cleanup EXIT
 umask 077
 mkdir -p "$SWITCHBOARD_ADDON_STATE"/{secrets,codexhome,artifacts}
-for name in pgpassword mcptoken runnertoken; do openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/$name"; done
+for name in pgpassword mcptoken workertoken; do openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/$name"; done
 adminfile="$SWITCHBOARD_ADDON_STATE/admin"
 openssl rand -hex 32 > "$adminfile"
 # Official image reads the secret as root then drops to postgres. Mount only to the fixture.
@@ -61,9 +61,9 @@ dc config --quiet
 dc build
 # Verify the actual images can load code as the non-root host UID even when
 # Git checkout used umask 077. No database or external credentials needed.
-for service in tasks tasksexecutor tasksrunner; do
+for service in tasks tasksworker; do
   image="$COMPOSE_PROJECT_NAME-$service"
-  docker run --rm --user "$HOST_UID:$HOST_GID" --entrypoint node "$image" --check "$([[ "$service" == tasksrunner ]] && echo /app/runner-server.js || echo /app/server.js)"
+  docker run --rm --user "$HOST_UID:$HOST_GID" --entrypoint node "$image" --check "$([[ "$service" == tasksworker ]] && echo /app/worker.js || echo /app/server.js)"
 done
 echo 'PASS non-root runtime source readability'
 # Inspect the actual default production stages, not merely test images.
@@ -122,20 +122,33 @@ wait_queue
 echo 'PASS queue recovery after startup outage'
 dc up -d --wait --wait-timeout 180
 dc exec -T tasks node gate-smoke.js
+# Check the two credentials against the real HTTP routes, without printing them.
+dc exec -T tasks node --input-type=module -e '
+import assert from "node:assert/strict"; import {readFileSync} from "node:fs";
+const m=readFileSync(process.env.MCP_TOKEN_FILE,"utf8").trim(), w=readFileSync(process.env.WORKER_TOKEN_FILE,"utf8").trim();
+assert.notEqual(m,w);
+const post=async(path,token,data={})=>fetch("http://127.0.0.1:8776"+path,{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(data)});
+assert.equal((await post("/mcp",w)).status,401);
+for(const op of ["claim","heartbeat","complete","fail"])assert.equal((await post("/worker/"+op,m)).status,401);
+for(const op of ["create_job","upsert_task","list_tasks","get_job"])assert.equal((await post("/worker/"+op,w)).status,404);
+assert.equal((await post("/worker/claim",w)).status,409);
+assert.equal((await post("/worker/heartbeat",w,{})).status,400);
+'
+dc exec -T tasksworker sh -ec 'test ! -e /run/secrets/pgpassword; test ! -e /run/secrets/mcptoken; test -r /run/secrets/workertoken'
+echo 'PASS dedicated Worker credential and isolated secret mounts'
 dc exec -T tasks node queue-control.js enable
 dc exec -T tasks node smoke.js --fresh-queue
-dc exec -T tasksrunner node --check auth.js
-dc exec -T tasksrunner codex --version
-dc exec -T tasksrunner codex exec --help >/dev/null
+dc exec -T tasksworker node --check auth.js
+dc exec -T tasksworker codex --version
+dc exec -T tasksworker codex exec --help >/dev/null
 # Legacy restored marker must not authorize execution.
-dc exec -T tasksrunner touch /codex/enable-executor
-dc restart tasksrunner
-dc exec -T tasksexecutor node runner-gate-smoke.js
-dc exec -T tasksrunner touch /tmp/switchboard-tasks-runner-enabled
-wait_executor "$(dc ps -q tasksexecutor)"
-dc exec -T tasksexecutor node executor-control.js enable
+dc exec -T tasksworker touch /codex/enable-executor
+dc restart tasksworker
+dc exec -T tasksworker node executor-control.js status | grep 'disabled'
+wait_executor "$(dc ps -q tasksworker)"
+dc exec -T tasksworker node executor-control.js enable
 dc exec -T tasks node executor-smoke.js
-dc exec -T tasksrunner sh -c 'test "$(find /artifacts -name metadata.json | wc -l)" -eq 4'
+dc exec -T tasksworker sh -c 'test "$(find /artifacts -name metadata.json | wc -l)" -eq 4'
 # Real DB outage while Codex is running. Wait for proof the child started.
 job="$(dc exec -T tasks node outage-job-smoke.js seed)"
 [[ "$job" =~ ^[0-9a-f-]{36}$ ]]
@@ -151,23 +164,22 @@ for i in $(seq 1 25); do
 done
 # Runner connection abort must cancel the synthetic process, not report clean success.
 python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["status"]=="failed" and "Cancelled" in m["summary"]' "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
-dc exec -T tasksexecutor node executor-control.js status | grep 'disabled'
+dc exec -T tasksworker node executor-control.js status | grep 'disabled'
 docker start "$db" >/dev/null
 for i in $(seq 1 60); do
   if dc exec -T tasks node -e 'fetch("http://127.0.0.1:8776/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null; then break; fi
   sleep 1
 done
-dc kill -s SIGKILL tasksexecutor
-dc up -d --no-deps tasksexecutor
-wait_executor "$(dc ps -q tasksexecutor)"
+dc kill -s SIGKILL tasksworker
+dc up -d --no-deps tasksworker
+wait_executor "$(dc ps -q tasksworker)"
 sleep 5
-dc exec -T tasksexecutor node executor-control.js status | grep 'disabled'
+dc exec -T tasksworker node executor-control.js status | grep 'disabled'
 dc exec -T tasks node outage-job-smoke.js recover "$job"
 dc exec -T tasks node queue-control.js status | grep 'enabled'
-dc exec -T tasksrunner test -f /tmp/switchboard-tasks-runner-enabled
-echo 'PASS executor crash/restart after heartbeat ambiguity with queue and runner enabled'
+echo 'PASS executor crash/restart after heartbeat ambiguity with queue enabled'
 test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
-dc exec -T tasksrunner node auth.js disable
+dc exec -T tasksworker node executor-control.js disable
 dc exec -T tasks node queue-control.js disable
 dc exec -T tasks node availability-smoke.js seed
 docker stop "$db" >/dev/null
@@ -183,16 +195,15 @@ echo 'PASS standalone startup, queue, executor, gate, idle outage and restart ch
 
 # Deterministic lost acknowledgements after real queue commits. A proxy is
 # test-only, loopback-bound within an isolated one-off Executor container.
-# The production MCP server/runner/Executor code is unchanged.
-dc stop tasksexecutor
+# The production queue/Worker code is unchanged.
+dc stop tasksworker
 dc exec -T tasks node queue-control.js enable
-dc exec -T tasksrunner touch /tmp/switchboard-tasks-runner-enabled
 ack(){ dc exec -T tasks node /app/tests/ack-smoke.js "$@"; }
 for tool in claim_job complete_job fail_job; do
   job="$(ack seed "$tool")"
   [[ "$job" =~ ^[0-9a-f-]{36}$ ]]
   fault_container="$COMPOSE_PROJECT_NAME-fault-$tool"
-  dc run -d --no-deps --name "$fault_container" -e "TEST_DROP_TOOL=$tool" tasksexecutor node /app/tests/ack-proxy.js >/dev/null
+  dc run -d --no-deps --name "$fault_container" -e "TEST_DROP_TOOL=$tool" tasksworker node /app/tests/ack-proxy.js >/dev/null
   wait_executor "$fault_container"
   docker exec "$fault_container" node executor-control.js enable
   for i in $(seq 1 40); do
@@ -213,7 +224,7 @@ for tool in claim_job complete_job fail_job; do
   ack check sentinel "$sentinel"
   test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
   # Kill PID 1 (init + proxy + executor), restart the same container, and
-  # then recreate the actual Executor service. Queue and runner remain enabled.
+  # then recreate the actual Executor service. Queue remains enabled.
   docker kill "$fault_container" >/dev/null
   docker start "$fault_container" >/dev/null
   wait_executor "$fault_container"
@@ -224,13 +235,13 @@ for tool in claim_job complete_job fail_job; do
   test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
   docker rm -fv "$fault_container" >/dev/null
   fault_container=""
-  dc up -d --no-deps --force-recreate tasksexecutor
-  wait_executor "$(dc ps -q tasksexecutor)"
+  dc up -d --no-deps --force-recreate tasksworker
+  wait_executor "$(dc ps -q tasksworker)"
   sleep 5
-  dc exec -T tasksexecutor node executor-control.js status | grep 'disabled'
+  dc exec -T tasksworker node executor-control.js status | grep 'disabled'
   ack check sentinel "$sentinel"
   test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
-  dc stop tasksexecutor
+  dc stop tasksworker
   if [[ "$tool" == claim_job ]]; then ack finish "$tool" "$job"; fi
   ack finish sentinel "$sentinel"
   echo "PASS real lost $tool acknowledgement: no runtime replay or subsequent claim"
@@ -241,9 +252,9 @@ done
 # backend before releasing the lock. No application test hooks.
 echo 'Checking settlement interrupted before commit'
 job="$(ack seed precommit)"
-dc up -d --no-deps tasksexecutor
-wait_executor "$(dc ps -q tasksexecutor)"
-dc exec -T tasksexecutor node executor-control.js enable
+dc up -d --no-deps tasksworker
+wait_executor "$(dc ps -q tasksworker)"
+dc exec -T tasksworker node executor-control.js enable
 for i in $(seq 1 30); do
   if grep -q thread.started "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/events.jsonl" 2>/dev/null; then break; fi
   sleep 1
@@ -271,10 +282,10 @@ done
 [[ "$(sql "SELECT pg_terminate_backend($locker,5000)")" == t ]]
 wait "$locker_process" || true
 for i in $(seq 1 20); do
-  if dc exec -T tasksexecutor node executor-control.js status | grep -q 'disabled'; then break; fi
+  if dc exec -T tasksworker node executor-control.js status | grep -q 'disabled'; then break; fi
   sleep 1
 done
-dc exec -T tasksexecutor node executor-control.js status | grep 'disabled'
+dc exec -T tasksworker node executor-control.js status | grep 'disabled'
 ack check claim_job "$job"
 test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
 test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
@@ -288,11 +299,11 @@ ack finish sentinel "$sentinel"
 echo 'PASS settlement DB backend disconnected before commit; attempt remains active and no blind retry'
 # Prove explicit local approval actually resumes a previously disabled worker.
 sentinel="$(ack seed sentinel)"
-dc up -d --no-deps tasksexecutor
-wait_executor "$(dc ps -q tasksexecutor)"
+dc up -d --no-deps tasksworker
+wait_executor "$(dc ps -q tasksworker)"
 sleep 5
 ack check sentinel "$sentinel"
-dc exec -T tasksexecutor node executor-control.js enable
+dc exec -T tasksworker node executor-control.js enable
 for i in $(seq 1 30); do
   if ack check complete_job "$sentinel" >/dev/null 2>&1; then break; fi
   sleep 1
@@ -300,8 +311,7 @@ done
 ack check complete_job "$sentinel"
 test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel/0/metadata.json"
 echo 'PASS explicit local Executor reapproval'
-dc exec -T tasksexecutor node executor-control.js disable
-dc exec -T tasksrunner node auth.js disable
+dc exec -T tasksworker node executor-control.js disable
 dc exec -T tasks node queue-control.js disable
 
 # Actual historical package, separate restricted DB and credential. The
