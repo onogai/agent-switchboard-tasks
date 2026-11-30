@@ -3,6 +3,8 @@ set -Eeuo pipefail
 trap 'printf "Standalone failed at line %s (exit %s)\n" "$LINENO" "$?" >&2' ERR
 cd "$(dirname "$0")/.."
 [[ "${TASKS_DISPOSABLE_DOCKER:-}" == 1 && "$(id -u)" != 0 ]] || { echo 'Requires explicitly opted-in disposable non-root Docker host'; exit 1; }
+# Disposable test host must support the same AppArmor policy as production.
+sudo -n apparmor_parser -r sandbox/codex-security.apparmor
 # Own every resource through a random name and private temp state.
 export COMPOSE_PROJECT_NAME="tasks-ci-$(openssl rand -hex 6)"
 export SWITCHBOARD_ADDON_INSTANCE="$COMPOSE_PROJECT_NAME"
@@ -72,6 +74,9 @@ for dockerfile in Dockerfile Dockerfile.runner; do
   prod="$COMPOSE_PROJECT_NAME-prod-$([[ "$dockerfile" == Dockerfile ]] && echo queue || echo runner)"
   docker build --target runtime -f "$dockerfile" -t "$prod" .
   docker run --rm --user "$HOST_UID:$HOST_GID" --entrypoint sh "$prod" -ec 'test ! -e /app/tests; test ! -e /app/smoke.js; test ! -e /app/fake-codex; test ! -d /app/node_modules/typescript; test ! -d /app/node_modules/@types/node; test -z "$(find /app -maxdepth 1 -name "*.ts" -print -quit)"; for f in /app/*.js; do node --check "$f"; done'
+  if [[ "$dockerfile" == Dockerfile.runner ]]; then
+    bash sandbox/smoke.sh "$prod"
+  fi
   docker image rm "$prod" >/dev/null
 done
 echo 'PASS compiled production images exclude test and development files' 
