@@ -59,9 +59,27 @@ sudo apparmor_parser -r /etc/apparmor.d/codex-security-container
 
 The persistent file is loaded by AppArmor at boot. For an existing managed installation, obtain the file from the incoming revision before running the managed update. Host provisioning is deliberately explicit; neither the add-on nor the container may write host security policy. The seccomp JSON ships with the add-on and Compose resolves it relative to the source directory. No global sysctl changes, unconfined profiles, privileged mode or added capabilities. A missing/unsupported profile is an installation prerequisite failure, not a reason to silently disable isolation. If the host cannot support the profile, resolve that prerequisite before upgrading.
 
-### File artifact PoC
+### Universal file artifact hook
 
-Jobs with `data.file_artifacts: true` run in a private writable `artifacts/<job UUID>/<retry_count>/workspace` while other jobs retain read-only mode. The runner does not add arbitrary writable roots or network access. The existing Codex hook uses `@file:report.html` (or `report-N.html`) for Telegram's text argument. Register the group from `poc/file-hook-config.json` in the private `codexhome/hooks.json` without removing other groups, then approve it once in Codex `/hooks` (use `codex --no-daemon` in the slim worker). Trust is operator-owned and persisted in Codex home; do not bypass it. Existing trusted configuration survives updates. `poc/reuters-file-hook-job.json` is a one-off Job definition, not an installed schedule. Verify actual file creation and delivery before using the mechanism for production tasks. No Knowledge conversion or arbitrary file delivery is included yet.
+Jobs with `data.file_artifacts: true` run in a private writable `artifacts/<job UUID>/<retry_count>/workspace` while other jobs retain read-only mode. The runner does not add arbitrary writable roots or network access.
+
+A single native Codex PreToolUse hook matches every `mcp__switchboard__*` tool, including new tools. A whole string argument value (also inside JSON objects/arrays) can be one of:
+
+- `@file:report.html` — verbatim UTF-8 content.
+- `@file:report.html:markdown` — lightweight Markdown, drop decoration, preserve paragraph breaks and HTTP(S) links.
+- `@file:report.html:text` — text only, drop markup and link destinations.
+
+The hook does not know destination tools or argument names. It never changes keys, substrings or ordinary calls, and never recursively interprets substituted content. Raw files must be named with a simple ASCII basename and .html, .md, .txt, .json or .csv extension; HTML conversion is available only for .html. Only regular single-link files in the current real workspace are accepted, with a 16 KiB per-file limit, at most 16 references and 64 KiB total expanded content per call. Invalid references fail with exit 2. No arbitrary file paths or network fetches. Conversion deliberately supports a small HTML fragment subset (formatting tags, paragraph/line breaks, headings/list containers and HTTP(S) anchors with a quoted href); it rejects unsupported markup rather than silently removing it. This is not a full HTML parser.
+
+Install or migrate the one hook group from the host as the add-on state owner:
+
+```sh
+python3 addons/tasks/source/poc/install-file-hook-config.py addons/tasks/state/codexhome/hooks.json
+```
+
+The script replaces only the previous file-hook command and preserves other hooks. Review and approve the new matcher once in Codex `/hooks` (use `codex --no-daemon` in the slim worker). Trust is operator-owned and persisted in Codex home; do not bypass it. No per-tool registration is required. Native hook trust and successful execution are prerequisites: a missing/untrusted/failing-to-launch hook is not a server-side placeholder validator.
+
+The one-off Job definitions `poc/file-hook-inline-job.json` and `poc/file-hook-artifact-job.json` use identical synthetic input, fresh sessions, the same two MCP tools, and distinct unique pages under `PoC/FileHooks/` in Reports. Both send to the private `oleksandr` destination; run only with operator consent and appropriate existing grants. The inline baseline uses two literal calls; the file variant writes once and uses two references. Compare trace, actual stored content, input/cached/output tokens and runtime, not merely the successful Job status. `poc/reuters-file-hook-job.json` remains a one-off smoke test, not an installed schedule.
 
 ## MCP tools and jobs
 
