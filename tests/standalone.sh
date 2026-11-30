@@ -75,6 +75,33 @@ for dockerfile in Dockerfile Dockerfile.runner; do
   docker build --target runtime -f "$dockerfile" -t "$prod" .
   docker run --rm --user "$HOST_UID:$HOST_GID" --entrypoint sh "$prod" -ec 'test ! -e /app/tests; test ! -e /app/smoke.js; test ! -e /app/fake-codex; test ! -d /app/node_modules/typescript; test ! -d /app/node_modules/@types/node; test -z "$(find /app -maxdepth 1 -name "*.ts" -print -quit)"; for f in /app/*.js; do node --check "$f"; done'
   if [[ "$dockerfile" == Dockerfile.runner ]]; then
+    # Exercise the pinned real Codex configuration resolver, without account
+    # credentials, network, model turns or a fake implementation of TOML merge.
+    docker run --rm -i --network none --user "$HOST_UID:$HOST_GID" --entrypoint node "$prod" --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {buildCodexToolOverrides,preflightNativeAppPolicy} from '/app/codex-tool-overrides.js';
+const home=mkdtempSync(join(tmpdir(),'apps-policy-'));
+const config=join(home,'config.toml');
+const app='connector_947e0d954944416db111db556030eea6';
+const probe=()=>preflightNativeAppPolicy({binary:'codex',home,cwd:home,deadline:Date.now()+20000,
+  signal:new AbortController().signal,overrides:buildCodexToolOverrides(['codex_apps.google_calendar.search_events'])});
+try{
+  writeFileSync(config,'[features]\napps=false\n');
+  await probe();
+  writeFileSync(config,'[apps.connector_other]\nenabled=true\n');
+  await assert.rejects(probe,/Conflicting native App/);
+  writeFileSync(config,'[apps.'+app+'.tools.create_event]\nenabled=true\n');
+  await assert.rejects(probe,/Conflicting Calendar tool/);
+  writeFileSync(config,'[apps.'+app+'.tools.read_event]\nenabled=true\n');
+  await assert.rejects(probe,/Conflicting Calendar tool/);
+  writeFileSync(config,'[apps.'+app+'.tools.create_event]\nenabled=false\n');
+  await probe();
+  console.log('PASS actual Codex merged Apps policy and conflict rejection');
+}finally{rmSync(home,{recursive:true,force:true});}
+JS
     bash sandbox/smoke.sh "$prod"
   fi
   docker image rm "$prod" >/dev/null
