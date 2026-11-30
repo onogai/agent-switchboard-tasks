@@ -1,9 +1,11 @@
 import {queueGate,enabled,enable,disable,queueBlock,recoveryBlock,coreBlock,recoverAttempt,recoveryCommand} from './runtime-gate.js';
 const [action,...rest]=process.argv.slice(2);
 if(action==='recovery-status'&&!rest.length){
-  const reason=recoveryBlock();
-  if(coreBlock()||!reason){console.log('No actionable local recovery');process.exit(1);}
-  console.log('Local recovery required:',reason);process.exit(0);
+  const core=coreBlock();
+  if(core)throw Error(core+'; use Core recovery commands');
+  // Successful, explicit status for both outcomes. Nonzero exit means an
+  // actual error (including Docker/Node failure), never a successful no-op.
+  console.log(recoveryBlock()?'required':'none');process.exit(0);
 }
 if(action==='recover'&&rest.length===1&&rest[0]==='--yes'){
   recoverAttempt();

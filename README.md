@@ -38,13 +38,13 @@ docker exec "$queue" node queue-control.js enable
 docker exec "$worker" node executor-control.js enable
 ```
 
-Queue and Worker are enabled by default; ordinary restart, reboot and successful update preserve operator intent. The old container-local enable markers are ignored on upgrade. Pauses are persistent and prevent new claims, not exact-attempt heartbeat or settlement. Missing runtime login/readiness is not a pause. The Worker records one durable in-flight operation before claim and clears it only after an acknowledged empty claim or settlement. A surviving marker or ambiguous response blocks new claims from both local and external workers. Logs identify the cause and the installed recovery script. After reviewing previous execution, the job state and external effects, run from the Core checkout:
+Queue and Worker are enabled by default; ordinary restart, reboot and successful update preserve operator intent. The old container-local enable markers are ignored on upgrade. Pauses are persistent and prevent new claims, not exact-attempt heartbeat or settlement. Worker waits for both Codex account login and an enabled, OAuth-authorized Switchboard MCP server (`codex mcp list --json`). Missing readiness is not a pause. Positive readiness is cached for up to 30 seconds; the CLI's reported OAuth status is a credential-readiness check, not a live tool-call authorization test. The Worker records one durable in-flight operation before claim and clears it only after an acknowledged empty claim or settlement. A surviving marker or ambiguous response blocks new claims from both local and external workers. Logs identify the cause and the installed recovery script. After reviewing previous execution, the job state and external effects, run from the Core checkout:
 
 ```sh
 ./addons/tasks/source/recover.sh
 ```
 
-The script requests explicit reconciliation confirmation, stops the local Worker, acknowledges the marker, and starts the Worker again. Deliberate pauses are preserved. It does not clear a Core fence. For failed managed updates or restores follow the printed existing Core recovery command. Core approval remains necessary; never restart external workers before reconciling their attempts. No retry or model execution is replayed by the script itself. Native pg-boss lease expiration/retry behavior is unchanged.
+With no local recovery required, the script exits successfully without changing containers; a failed status check exits nonzero. For an unresolved operation, the script requests explicit reconciliation confirmation, stops the local Worker, acknowledges the marker, and starts the Worker again. Deliberate pauses are preserved. It does not clear a Core fence. For failed managed updates or restores follow the printed existing Core recovery command. Core approval remains necessary; never restart external workers before reconciling their attempts. No retry or model execution is replayed by the script itself. Native pg-boss lease expiration/retry behavior is unchanged.
 
 ## MCP tools and jobs
 

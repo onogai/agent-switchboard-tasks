@@ -41,17 +41,23 @@ get_container(){
 }
 queue="$(get_container tasks)"
 worker="$(get_container tasksworker)"
-if ! docker exec "$queue" node queue-control.js recovery-status; then
-  echo 'No actionable local recovery; no containers changed.'
-  exit 0
-fi
+recovery_status(){
+  docker exec "$queue" node queue-control.js recovery-status
+}
+status="$(recovery_status)" || { echo 'Failed to query local recovery status; no containers changed.' >&2; exit 1; }
+case "$status" in
+  none) echo 'No actionable local recovery; no containers changed.'; exit 0 ;;
+  required) ;;
+  *) echo 'Unexpected local recovery status; no containers changed.' >&2; exit 1 ;;
+esac
 docker exec "$queue" node queue-control.js status
 echo 'Previous operation (IDs and reason only):'
 cat "$root/state/runtime/inflight.json"; echo
 echo 'Review the Job, its attempt and external effects before acknowledging.'
 read -r -p "Type $name to confirm reconciliation and resume automatic operation: " answer
 [[ "$answer" == "$name" ]] || { echo 'Recovery cancelled'; exit 1; }
-docker exec "$queue" node queue-control.js recovery-status
+status="$(recovery_status)" || { echo 'Failed to recheck local recovery status; no containers changed.' >&2; exit 1; }
+[[ "$status" == required ]] || { echo 'Recovery state changed; no containers changed.' >&2; exit 1; }
 docker stop "$worker" >/dev/null
 docker exec "$queue" node queue-control.js recover --yes
 docker start "$worker" >/dev/null

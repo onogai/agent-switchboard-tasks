@@ -171,6 +171,16 @@ waiting_job="$(dc exec -T tasks node /app/tests/ack-smoke.js seed sentinel)"
 sleep 5
 dc exec -T tasks node /app/tests/ack-smoke.js check sentinel "$waiting_job"
 dc exec -T tasksworker touch /codex/test-login-ready
+# Codex account alone is not enough: wait for explicit MCP not_ready.
+for i in $(seq 1 20); do
+  if dc logs --no-color tasksworker 2>&1 | grep -q 'Runner readiness: switchboard_mcp_oauth_unavailable'; then break; fi
+  sleep 1
+done
+dc logs --no-color tasksworker 2>&1 | grep 'Runner readiness: switchboard_mcp_oauth_unavailable'
+dc exec -T tasks node /app/tests/ack-smoke.js check sentinel "$waiting_job"
+test ! -e "$SWITCHBOARD_ADDON_STATE/runtime/inflight.json"
+test ! -e "$SWITCHBOARD_ADDON_STATE/runtime/worker.paused"
+dc exec -T tasksworker touch /codex/test-mcp-ready
 for i in $(seq 1 30); do
   if dc exec -T tasks node /app/tests/ack-smoke.js check complete_job "$waiting_job" >/dev/null 2>&1; then break; fi
   sleep 1
@@ -180,7 +190,7 @@ dc restart tasksworker
 wait_executor "$(dc ps -q tasksworker)"
 dc exec -T tasks node executor-smoke.js
 dc exec -T tasksworker sh -c 'test "$(find /artifacts -name metadata.json | wc -l)" -eq 5'
-echo 'PASS automatic Worker readiness and idle restart'
+echo 'PASS automatic Worker readiness and idle restart (Codex login and Switchboard MCP OAuth)'
 # Real DB outage while Codex is running. Wait for proof the child started.
 job="$(dc exec -T tasks node outage-job-smoke.js seed)"
 [[ "$job" =~ ^[0-9a-f-]{36}$ ]]

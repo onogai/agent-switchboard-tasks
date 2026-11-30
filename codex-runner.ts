@@ -121,15 +121,25 @@ export function createCodexRunner():Runner {
   const home=requiredEnv('CODEX_HOME'),artifacts=requiredEnv('ARTIFACTS_DIR');
   const binary=process.env.CODEX_BIN||'codex';
   const exec=promisify(execFile);
-  let loginUntil=0;
+  let readyUntil=0;
+  const env={PATH:process.env.PATH,HOME:process.env.HOME,CODEX_HOME:home,LANG:'C.UTF-8'};
   return {
     async ready(){
-      if(Date.now()<loginUntil)return {ready:true};
+      if(Date.now()<readyUntil)return {ready:true};
       try{
-        await exec(binary,['login','status'],{timeout:5000,maxBuffer:65536,env:{PATH:process.env.PATH,HOME:process.env.HOME,CODEX_HOME:home}});
-        loginUntil=Date.now()+30000;
-        return {ready:true};
+        await exec(binary,['login','status'],{timeout:5000,maxBuffer:65536,env});
       }catch{return {ready:false,reason:'codex_login_unavailable'};}
+      try{
+        // Codex 0.172.0 exposes configured/enabled servers and its own
+        // OAuth credential status as JSON (serde snake_case: o_auth).
+        // Do not inspect credential files or print the potentially private output.
+        const {stdout}=await exec(binary,['mcp','list','--json'],{timeout:10000,maxBuffer:1024*1024,env});
+        const servers=JSON.parse(stdout);
+        if(!Array.isArray(servers)||!servers.some(s=>s?.name==='switchboard'&&s.enabled===true&&s.auth_status==='o_auth'))
+          return {ready:false,reason:'switchboard_mcp_oauth_unavailable'};
+      }catch{return {ready:false,reason:'switchboard_mcp_oauth_unavailable'};}
+      readyUntil=Date.now()+30000;
+      return {ready:true};
     },
     run:request=>runCodex({...request,binary,home,artifacts})
   };

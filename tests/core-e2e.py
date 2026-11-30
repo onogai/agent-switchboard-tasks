@@ -232,6 +232,25 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             # Representative crash marker with a stopped worker. Run the real
             # installed host recovery script, not a test-only control path.
             peer_root=self.checkout/"addons"/peer
+            script=str(peer_root/"source/recover.sh")
+            # No marker: a successful no-op. Real Docker exec failure must
+            # not be reported as a successful no-op.
+            result=subprocess.run([script],input="",text=True,env=self.env,
+                                  stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn("No actionable local recovery",result.stdout)
+            self.assertNotIn("Recovery acknowledged",result.stdout)
+            peer_queue=self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+peer,
+                                   "--filter","label=com.docker.compose.service=tasks")
+            self.docker("stop",peer_queue)
+            try:
+                result=subprocess.run([script],input="",text=True,env=self.env,
+                                      stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
+                self.assertNotEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn("Failed to query local recovery status",result.stderr)
+            finally:
+                self.cli("addon","restart",peer)
+            print("PASS recover.sh distinguishes no-op from failed Docker exec",flush=True)
             peer_worker=self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+peer,
                                     "--filter","label=com.docker.compose.service=tasksworker")
             self.docker("stop",peer_worker)

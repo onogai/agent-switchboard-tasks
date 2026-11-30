@@ -3,6 +3,11 @@ import { readFileSync, writeFileSync, mkdirSync, appendFileSync, existsSync } fr
 import {join} from 'node:path';
 const a=process.argv.slice(2);
 if(a[0]==='login'&&a[1]==='status')process.exit(existsSync(join(process.env.CODEX_HOME!,'test-login-ready'))?0:1);
+if(a[0]==='mcp'&&a[1]==='list'&&a[2]==='--json'){
+  const authorized=existsSync(join(process.env.CODEX_HOME!,'test-mcp-ready'));
+  console.log(JSON.stringify([{name:'switchboard',enabled:true,auth_status:authorized?'o_auth':'not_logged_in'}]));
+  process.exit(0);
+}
 const out=a[a.indexOf('--output-last-message')+1];
 const prompt=readFileSync(0,'utf8');
 if(!prompt.includes('synthetic executor test'))process.exit(2);
