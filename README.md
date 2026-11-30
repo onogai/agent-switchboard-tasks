@@ -46,6 +46,23 @@ Queue and Worker are enabled by default; ordinary restart, reboot and successful
 
 With no local recovery required, the script exits successfully without changing containers; a failed status check exits nonzero. For an unresolved operation, the script requests explicit reconciliation confirmation, stops the local Worker, acknowledges the marker, and starts the Worker again. Deliberate pauses are preserved. It does not clear a Core fence. For failed managed updates or restores follow the printed existing Core recovery command. Core approval remains necessary; never restart external workers before reconciling their attempts. No retry or model execution is replayed by the script itself. Native pg-boss lease expiration/retry behavior is unchanged.
 
+### Linux host prerequisite for the Codex sandbox
+
+The Worker uses the pinned OpenAI `codex-security` AppArmor/seccomp profiles under `sandbox/` so Bubblewrap can create unprivileged nested namespaces. The queue service keeps its original Docker security profile. Both services still drop all capabilities, run non-root, set no-new-privileges and use read-only root filesystems. This is an intentional, worker-specific expansion of the default Docker syscall and AppArmor policy; it is not a claim of identical security to Docker defaults.
+
+On an AppArmor-enabled Linux Docker host (ABI 4.0 support), install the reviewed profile **before** the first installation or upgrade containing this change. From a checkout of this revision:
+
+```sh
+sudo install -o root -g root -m 0644 sandbox/codex-security.apparmor /etc/apparmor.d/codex-security-container
+sudo apparmor_parser -r /etc/apparmor.d/codex-security-container
+```
+
+The persistent file is loaded by AppArmor at boot. For an existing managed installation, obtain the file from the incoming revision before running the managed update. Host provisioning is deliberately explicit; neither the add-on nor the container may write host security policy. The seccomp JSON ships with the add-on and Compose resolves it relative to the source directory. No global sysctl changes, unconfined profiles, privileged mode or added capabilities. A missing/unsupported profile is an installation prerequisite failure, not a reason to silently disable isolation. If the host cannot support the profile, resolve that prerequisite before upgrading.
+
+### File artifact PoC
+
+Jobs with `data.file_artifacts: true` run in a private writable `artifacts/<job UUID>/<retry_count>/workspace` while other jobs retain read-only mode. The runner does not add arbitrary writable roots or network access. The existing Codex hook uses `@file:report.html` (or `report-N.html`) for Telegram's text argument. Register the group from `poc/file-hook-config.json` in the private `codexhome/hooks.json` without removing other groups, then approve it once in Codex `/hooks` (use `codex --no-daemon` in the slim worker). Trust is operator-owned and persisted in Codex home; do not bypass it. Existing trusted configuration survives updates. `poc/reuters-file-hook-job.json` is a one-off Job definition, not an installed schedule. Verify actual file creation and delivery before using the mechanism for production tasks. No Knowledge conversion or arbitrary file delivery is included yet.
+
 ## MCP tools and jobs
 
 - upsert_task / get_task / delete_task / list_tasks / preview_task
@@ -55,7 +72,7 @@ The original eleven tools are unchanged; `list_jobs` is a new read-only MCP tool
 
 Discover recent retained executions with `list_jobs` (default 20, max 100). Optional `task_id` matches the string in job data (the schedule key by default); `state` matches a native pg-boss state. `created_from` (inclusive) and `created_to` (exclusive) accept ISO 8601 timestamps with timezone. Results are newest first, with UUID as tie-breaker, and contain only id, string task_id (or null), state, retry_count, created_on, started_on and completed_on (null if unavailable). Pass `next_offset` as `offset` with the same filters for the next page; null means no further page. As with other offset pagination, concurrent inserts/deletes can shift pages. Use `get_job` with a listed UUID for full payload, result, usage and session ID. Only retained jobs are listed; no separate history store. Worker REST permissions are unchanged.
 
-The pinned Codex CLI 0.172.0 runs in read-only sandbox without approval bypass, with bounded time, operator-owned model/config and fixed arguments. Private artifacts at `artifacts/<job UUID>/<retry_count>/` retain events.jsonl, stderr.log, final.json and metadata.json; results contain status, summary, usage, session ID and artifact reference. Session and authentication persist in codexhome. External effects remain at-least-once; artifact retention/cleanup and legacy rule migration are not implemented.
+The pinned Codex CLI 0.172.0 runs in read-only sandbox by default (workspace-write for file artifact jobs) without approval bypass, with bounded time, operator-owned model/config and fixed arguments. Private artifacts at `artifacts/<job UUID>/<retry_count>/` retain events.jsonl, stderr.log, final.json and metadata.json; results contain status, summary, usage, session ID and artifact reference. Session and authentication persist in codexhome. External effects remain at-least-once; artifact retention/cleanup and legacy rule migration are not implemented.
 
 ## Read execution artifacts
 
