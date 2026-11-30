@@ -36,7 +36,7 @@ network_created=0; db_created=0; fault_container=""
 cleanup(){ local rc=$?; if [[ "$rc" != 0 ]]; then echo "Standalone failed, sanitized Tasks diagnostics:" >&2; dc logs --no-color --tail=50 tasks 2>/dev/null || true; if [[ -n "$fault_container" ]]; then docker logs --tail=30 "$fault_container" 2>/dev/null || true; fi; fi; if [[ -n "$fault_container" ]]; then docker rm -fv "$fault_container" >/dev/null 2>&1 || true; fi; dc down -v >/dev/null 2>&1 || true; if [[ "$db_created" == 1 ]]; then docker rm -fv "$db" >/dev/null 2>&1 || true; fi; if [[ "$network_created" == 1 ]]; then docker network rm "$SWITCHBOARD_ADDONS_NETWORK" >/dev/null 2>&1 || true; fi; rm -rf -- "$SWITCHBOARD_ADDON_STATE"; }
 trap cleanup EXIT
 umask 077
-mkdir -p "$SWITCHBOARD_ADDON_STATE"/{secrets,codexhome,artifacts}
+mkdir -p "$SWITCHBOARD_ADDON_STATE"/{secrets,codexhome/sessions,codexhome/archived_sessions,artifacts}
 for name in pgpassword mcptoken workertoken; do openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/$name"; done
 adminfile="$SWITCHBOARD_ADDON_STATE/admin"
 openssl rand -hex 32 > "$adminfile"
@@ -130,15 +130,19 @@ assert.notEqual(m,w);
 const post=async(path,token,data={})=>fetch("http://127.0.0.1:8776"+path,{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(data)});
 assert.equal((await post("/mcp",w)).status,401);
 for(const op of ["claim","heartbeat","complete","fail"])assert.equal((await post("/worker/"+op,m)).status,401);
-for(const op of ["create_job","upsert_task","list_tasks","get_job","list_jobs"])assert.equal((await post("/worker/"+op,w)).status,404);
+for(const op of ["create_job","upsert_task","list_tasks","get_job","list_jobs","get_job_artifact"])assert.equal((await post("/worker/"+op,w)).status,404);
 assert.equal((await post("/worker/claim",w)).status,409);
 assert.equal((await post("/worker/heartbeat",w,{})).status,400);
 '
 dc exec -T tasksworker sh -ec 'test ! -e /run/secrets/pgpassword; test ! -e /run/secrets/mcptoken; test -r /run/secrets/workertoken'
+dc exec -T tasks sh -ec 'test ! -e /codex; test -d /codex-sessions; test -d /codex-archived-sessions; test -d /artifacts; ! touch /artifacts/read-only-probe 2>/dev/null; ! touch /codex-sessions/read-only-probe 2>/dev/null'
 echo 'PASS dedicated Worker credential and isolated secret mounts'
 dc exec -T tasks node queue-control.js enable
 dc exec -T tasks node smoke.js --fresh-queue
 dc exec -T tasksworker node --check auth.js
+dc exec -T tasksworker sh -ec 'test -w /codex/tmp; ln -s /app/worker.js /codex/tmp/snapshot-helper; test -L /codex/tmp/snapshot-helper'
+test ! -L "$SWITCHBOARD_ADDON_STATE/codexhome/tmp/snapshot-helper"
+echo 'PASS ephemeral Codex helper outside persistent state'
 dc exec -T tasksworker codex --version
 dc exec -T tasksworker codex exec --help >/dev/null
 # Legacy restored marker must not authorize execution.

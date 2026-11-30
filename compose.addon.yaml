@@ -27,6 +27,18 @@ services:
         source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/workertoken"
         target: /run/secrets/workertoken
         read_only: true
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/artifacts"
+        target: /artifacts
+        read_only: true
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/codexhome/sessions"
+        target: /codex-sessions
+        read_only: true
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/codexhome/archived_sessions"
+        target: /codex-archived-sessions
+        read_only: true
     networks:
       addons:
         aliases: ["addon-${SWITCHBOARD_ADDON_INSTANCE}"]
@@ -74,7 +86,10 @@ services:
       addons:
         aliases: ["addon-${SWITCHBOARD_ADDON_INSTANCE}-tasksworker"]
     read_only: true
-    tmpfs: [/tmp]
+    # Codex creates transient helper symlinks here, not persistent data.
+    tmpfs:
+      - /tmp
+      - "/codex/tmp:mode=0700,uid=${HOST_UID:?},gid=${HOST_GID:?}"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     logging:

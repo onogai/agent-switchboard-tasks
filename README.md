@@ -10,7 +10,7 @@ The Worker uses authenticated POST `/worker/claim`, `/worker/heartbeat`, `/worke
 
 ## Installation and authentication
 
-Requires Core schema-v2 PostgreSQL and offline restore (accepted Core `bc56ca01381004906203fda5f9535f048bd14c01`). After release approval, from the Core checkout:
+Requires Core schema-v2 PostgreSQL, offline restore, nested state-directory support and writable-state tmpfs child support (Core PR #167). After release approval, from the Core checkout:
 
 ```sh
 ./switchboard addon https://github.com/onogai/agent-switchboard-tasks.git --target production --name tasks
@@ -44,13 +44,44 @@ docker exec "$queue" node queue-control.js disable
 ## MCP tools and jobs
 
 - upsert_task / get_task / delete_task / list_tasks / preview_task
-- create_job / claim_job / heartbeat_job / complete_job / fail_job / get_job / list_jobs
+- create_job / claim_job / heartbeat_job / complete_job / fail_job / get_job / list_jobs / get_job_artifact
 
 The original eleven tools are unchanged; `list_jobs` is a new read-only MCP tool. All outcome calls require both id and retry_count; heartbeat does not extend absolute expiration. Jobs contain `data.instructions`; a stable `data.task_id` reuses the last successful Codex session, or `data.session_mode: "fresh"` requests a new session. Native pg-boss schedule/retry semantics are unchanged; missed=once is not legacy merge_next. The single Worker competes with external MCP workers for the same queue. One active run; one configured Codex provider. Adding independently configured Worker instances later requires separate state and credentials, not scaling this service with shared mounts.
 
 Discover recent retained executions with `list_jobs` (default 20, max 100). Optional `task_id` matches the string in job data (the schedule key by default); `state` matches a native pg-boss state. `created_from` (inclusive) and `created_to` (exclusive) accept ISO 8601 timestamps with timezone. Results are newest first, with UUID as tie-breaker, and contain only id, string task_id (or null), state, retry_count, created_on, started_on and completed_on (null if unavailable). Pass `next_offset` as `offset` with the same filters for the next page; null means no further page. As with other offset pagination, concurrent inserts/deletes can shift pages. Use `get_job` with a listed UUID for full payload, result, usage and session ID. Only retained jobs are listed; no separate history store. Worker REST permissions are unchanged.
 
 The pinned Codex CLI 0.172.0 runs in read-only sandbox without approval bypass, with bounded time, operator-owned model/config and fixed arguments. Private artifacts at `artifacts/<job UUID>/<retry_count>/` retain events.jsonl, stderr.log, final.json and metadata.json; results contain status, summary, usage, session ID and artifact reference. Session and authentication persist in codexhome. External effects remain at-least-once; artifact retention/cleanup and legacy rule migration are not implemented.
+
+## Read execution artifacts
+
+Approve `tasks_get_job_artifact` in Manager for the **interactive profile only**. Logs and native sessions may contain prompts, tool data, and other sensitive information; content is returned unredacted.
+
+```json
+{"job_id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","artifact":"events","offset":0,"limit":50}
+```
+
+Artifact values: `events`, `stderr`, `final`, `metadata`, `session`. Omit attempt for the highest recorded execution attempt, or pass the exact retry count. A missing file does not fall back to another attempt. Empty files return empty text and zero lines. Unknown Jobs/attempts and missing files return distinct MCP errors. Artifacts retained on disk remain readable by UUID even after pg-boss deletes the Job.
+
+Returns job_id, attempt, artifact, raw UTF-8 text (with original line endings), total_lines, next_offset and next_line_byte_offset. Default limit 50, max 500; each page contains at most 32 KiB of raw UTF-8. Continue using **both** next_offset as offset and next_line_byte_offset as line_byte_offset, with the same Job and explicit returned attempt; the second cursor may be nonzero for an unusually long line. Concatenate text verbatim. Null next_offset means EOF. Line counts include an unterminated final line, not a phantom trailing blank line. Growing sessions can change between reads; retry from the returned cursor or reread the last incomplete line when inspecting a running Job. Total lines require scanning the file; memory for page output is bounded. Files are expected to contain valid UTF-8.
+
+Session reads use the recorded session UUID (metadata, or thread.started for an unfinished attempt). Codex 0.172.0 stores dated rollout JSONL files in sessions and flat archived_sessions, including compressed .jsonl.zst rollouts. A resumed session is shared growing native history, **not** an isolated per-Job trace. Missing/unpersisted or ambiguous sessions are reported explicitly. No database, copied history, or generic filesystem access is added.
+
+### Installation and update
+
+Requires Core with support for explicitly declared nested `state_dirs` ([Core PR #167](https://github.com/onogai/agent-switchboard/pull/167)). Core creates `codexhome/sessions` and `codexhome/archived_sessions` privately during fresh installation or additive state-directory update. Existing files and authentication are preserved. No manual mkdir or history migration.
+
+Codex's transient `/codex/tmp` is now a private tmpfs owned by the Worker UID/GID. It is not backed up. Before upgrading from an older release, drain/reconcile active work and stop external workers. As the add-on state owner, stop the add-on and remove only the old Codex temporary directory (which can contain leftover helper symlinks). Do not touch sessions, credentials, or artifacts.
+
+```sh
+./switchboard addon stop tasks
+rm -rf -- addons/tasks/state/codexhome/tmp
+./switchboard addon start tasks
+./switchboard addon update tasks --safe-state
+```
+
+Keep the Worker and queue gates disabled until the update finishes. The temporary directory is regenerated inside the container; the snapshot symlink policy remains unchanged.
+
+The Tasks service mounts only those two native directories and artifacts read-only; it does not mount the rest of codexhome, auth or config. The service and secret inventories are unchanged. After updating, approve the new tool for the interactive profile only and explicitly re-enable queue/Worker as usual.
 
 ## Tests
 

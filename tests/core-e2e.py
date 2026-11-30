@@ -14,7 +14,8 @@ import tarfile
 import unittest
 import time
 
-PIN = "bc56ca01381004906203fda5f9535f048bd14c01"
+PIN = "32809850f308f326dc31673f5cbb8d57fdebde4f"
+PRE_ARTIFACTS = "a080e14d5c996a262aaa2f223a1dac6b77bfc2a6"
 ROOT = Path(__file__).resolve().parents[1]
 CORE = Path(os.environ["TASKS_CORE_CHECKOUT"]).resolve()
 if os.environ.get("TASKS_DISPOSABLE_DOCKER") != "1" or os.getuid() == 0:
@@ -34,18 +35,15 @@ import test_postgres_registry_docker as harness
 class TasksE2E(harness.RealPostgresRegistryTests):
     def setUp(self):
         super().setUp()
-        # The harness created a local Git fixture with an HTTPS clone rewrite.
-        # Replace its committed files with the actual Tasks revision, not a stub.
-        self.run_command("git", "-C", str(self.fixture), "rm", "-r", ".")
-        archive = subprocess.check_output(["git", "-C", str(ROOT), "archive", "HEAD"])
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            tar.extractall(self.fixture, filter="data")
-        self.fixture_commit("Actual Tasks " + git(ROOT, "rev-parse", "HEAD"))
+        # Build the helper from this exact revision, then install the actual
+        # previous release to exercise the managed update of existing data.
+        self.fixture_revision("HEAD")
         # Production images exclude test code. Build an isolated helper image
         # from the same immutable source; no production service uses this tag.
         self.helper_image="tasks-e2e-helper:"+self.base.name.lower()
         self.addCleanup(self.docker,"image","rm",self.helper_image)
         self.docker("build","--target","test","-t",self.helper_image,str(self.fixture))
+        self.fixture_revision(PRE_ARTIFACTS)
         # Test-only trace exposes the static snapshot rejection reason without
         # modifying the accepted Core sources or printing frame locals.
         trace_dir=self.base/"snapshot-diagnostics"
@@ -72,6 +70,13 @@ def trace(frame,event,arg):
 sys.settrace(trace)
 """)
         self.snapshot_trace_dir=trace_dir
+
+    def fixture_revision(self, ref):
+        self.run_command("git", "-C", str(self.fixture), "rm", "-r", ".")
+        archive = subprocess.check_output(["git", "-C", str(ROOT), "archive", ref])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(self.fixture, filter="data")
+        self.fixture_commit("Actual Tasks "+git(ROOT,"rev-parse",ref))
 
     def cli(self, *args, expected_error=None, expected_status=None, interrupt_after_restore=False):
         # The parent harness intentionally suppresses all stderr on failure.
@@ -152,10 +157,13 @@ print('RESULT='+json.dumps(asyncio.run(run())))
         self.assertFalse(result["denied"]);self.assertFalse(result["error"])
         return json.loads(result["text"][0])
 
-    def install_tasks(self,target,name):
+    def install_tasks(self,target,name,*,artifacts=False):
         self.cli("addon",harness.FIXTURE_URL,"--target",target,"--name",name)
         records={t["upstream_name"]:t for t in self.tools(target,name)}
-        self.assertEqual(set(records),{"create_job","upsert_task","get_task","delete_task","list_tasks","preview_task","claim_job","heartbeat_job","complete_job","fail_job","get_job","list_jobs"})
+        expected={"create_job","upsert_task","get_task","delete_task","list_tasks","preview_task","claim_job","heartbeat_job","complete_job","fail_job","get_job","list_jobs"}
+        if artifacts:
+            expected.add("get_job_artifact")
+        self.assertEqual(set(records),expected)
         for record in records.values():
             self.assertEqual(record["status"],"review")
             self.assertEqual(record["grants"],[])
@@ -164,6 +172,8 @@ print('RESULT='+json.dumps(asyncio.run(run())))
         self.assertTrue(self.raw(target,records["claim_job"])["error"])
         self.assertTrue(self.raw(target,records["list_tasks"],profile="unattended")["denied"])
         self.assertTrue(self.raw(target,records["list_jobs"],profile="unattended")["denied"])
+        if artifacts:
+            self.assertTrue(self.raw(target,records["get_job_artifact"],profile="unattended")["denied"])
         print("PASS Registry discovery, review, grant and denied unattended:", target, name, flush=True)
         return records
 
@@ -197,7 +207,12 @@ print('RESULT='+json.dumps(asyncio.run(run())))
         target="portable"
         peer="pgfixturepeer"
         try:
-            peer_records=self.install_tasks(target,peer)
+            # Use the new package for the fresh peer, retaining the original
+            # installations for update and deployment-layout checks.
+            self.fixture_revision("HEAD")
+            peer_records=self.install_tasks(target,peer,artifacts=True)
+            self.svc(peer,"tasks","sh","-ec","test -d /codex-sessions; test -d /codex-archived-sessions; test ! -e /codex")
+            print("PASS fresh managed artifact installation without manual mkdir",flush=True)
             name,records,ident,marker=records_by_target[target]
             self.assertNotEqual(self.identity(peer)[0],ident[0])
             self.assertNotEqual(self.identity(peer)[-1],ident[-1])
@@ -207,17 +222,55 @@ print('RESULT='+json.dumps(asyncio.run(run())))
                      'import {createRequire} from "node:module"; import {databaseConfig} from "./db-config.js"; import assert from "node:assert/strict"; const {Client}=createRequire(import.meta.resolve("pg-boss"))("pg"); const c=new Client({...databaseConfig(),database:process.argv[1]}); await assert.rejects(()=>c.connect()); await c.end();',
                      ident[0]["database"])
             print("PASS independent allocations, Registry routing and denied cross-DB access",flush=True)
-            # Update the actual package without changing tool identities.
-            readme=self.fixture/"README.md"
-            readme.write_text(readme.read_text()+"\nDisposable update fixture.\n")
-            self.fixture_commit("Compatible documentation update")
+            # Reuse representative pre-update artifacts and native history.
+            # Leave archived_sessions absent to prove automatic provisioning.
+            root=self.checkout/"addons"/name
+            old_job=self.call(target,records["list_jobs"])["jobs"][0]["id"]
+            session="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+            attempt=root/"state"/"artifacts"/old_job/"0"
+            attempt.mkdir(mode=0o700,parents=True)
+            events=json.dumps({"type":"thread.started","thread_id":session})+"\n"
+            (attempt/"events.jsonl").write_text(events)
+            home=root/"state"/"codexhome"
+            day=home/"sessions"/"2026"/"11"/"30"
+            day.mkdir(mode=0o700,parents=True)
+            self.assertFalse((home/"archived_sessions").exists())
+            native=json.dumps({"type":"session_meta","payload":{"id":session}})+"\n"
+            (day/("rollout-2026-11-30T12-30-00-"+session+".jsonl")).write_text(native)
+            (home/"auth.json").write_text("fixture-only-private")
+            self.cli("addon","update",name,"--safe-state","--dry-run")
+            self.assertFalse((home/"archived_sessions").exists())
             self.cli("addon","update",name,"--safe-state")
+            self.assertTrue((home/"archived_sessions").is_dir())
             self.assertEqual(self.identity(name),ident)
-            after={t["upstream_name"]:t for t in self.tools(target,name)}
+            # Core requests Registry refresh asynchronously (5-second loop).
+            # Wait for discovery, not approval, before inspecting the new tool.
+            deadline=time.monotonic()+60
+            while True:
+                after={t["upstream_name"]:t for t in self.tools(target,name)}
+                if "get_job_artifact" in after:
+                    break
+                if time.monotonic()>=deadline:
+                    self.fail("Registry did not discover get_job_artifact after managed update")
+                time.sleep(1)
             for upstream,record in records.items():
                 self.assertEqual(after[upstream]["id"],record["id"])
                 self.assertEqual(after[upstream]["public_name"],record["public_name"])
                 self.assertEqual(after[upstream]["grants"],["interactive"])
+            added=after["get_job_artifact"]
+            self.assertEqual(set(after),set(records)|{"get_job_artifact"})
+            self.assertEqual(added["status"],"review")
+            self.assertEqual(added["grants"],[])
+            args={"job_id":old_job,"artifact":"events"}
+            self.assertTrue(self.raw(target,added,args)["denied"])
+            self.assertTrue(self.approve(target,added["id"]))
+            self.assertTrue(self.raw(target,added,args,profile="unattended")["denied"])
+            self.assertEqual(self.call(target,added,args)["text"],events)
+            self.assertEqual(self.call(target,added,{**args,"artifact":"session"})["text"],native)
+            self.svc(name,"tasks","sh","-ec","test ! -e /codex; test ! -e /codex-sessions/auth.json; ! touch /artifacts/probe 2>/dev/null; ! touch /codex-sessions/probe 2>/dev/null")
+            records=after
+            print("PASS managed artifact update, existing files, isolated mounts and interactive grant",flush=True)
+            self.assertTrue(self.raw(target,peer_records["get_job_artifact"],args)["error"])
             print("PASS safe-state update, stable identity and Registry grants",flush=True)
             # Snapshot with enabled runtime, a claimed job and a queued job.
             # No model execution or real credentials; independent synthetic worker.
@@ -257,6 +310,11 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.svc(name,"tasksworker","node","executor-control.js","enable")
             # Real production Worker has no Codex login; confirm no work ran.
             self.assertEqual(self.svc(name,"tasksworker","sh","-c","find /artifacts -name metadata.json | wc -l"),"0")
+            # The pinned CLI creates transient helper symlinks, including on
+            # login status. Prove that a leftover helper cannot break snapshot.
+            self.svc(name,"tasksworker","sh","-ec","test -w /codex/tmp; ln -s /app/worker.js /codex/tmp/snapshot-helper")
+            self.assertFalse((root/"state/codexhome/tmp/snapshot-helper").is_symlink())
+            print("PASS ephemeral Codex helper outside persistent state",flush=True)
             # Deliberately remove an active MCP tool from a candidate. Core must
             # preserve the matching pre-update snapshot and stop writers.
             app=self.fixture/"server.ts"
