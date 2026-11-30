@@ -14,7 +14,9 @@ try{
     for(let i=0;i<45;i++){job=(await call('get_job',{id})).job;if(job&&['completed','failed'].includes(job.state))break;await sleep(1000);}
     assert(job);
     assert.equal(job.state,'completed',JSON.stringify(job));
-    const output=runnerResultSchema.parse(job.output);
+    const listed=(await call('list_jobs',{task_id:'synthetic-executor-test',state:'completed'})).jobs.find(j=>j.id===id);
+    assert(listed);
+    const output=runnerResultSchema.parse((await call('get_job',{id:listed.id})).job?.output);
     assert.equal(output.summary,'synthetic success');
     assert.equal(output.usage?.cached_input_tokens,5);
     assert.equal(output.session_id,'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');

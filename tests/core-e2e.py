@@ -155,7 +155,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
     def install_tasks(self,target,name):
         self.cli("addon",harness.FIXTURE_URL,"--target",target,"--name",name)
         records={t["upstream_name"]:t for t in self.tools(target,name)}
-        self.assertEqual(set(records),{"create_job","upsert_task","get_task","delete_task","list_tasks","preview_task","claim_job","heartbeat_job","complete_job","fail_job","get_job"})
+        self.assertEqual(set(records),{"create_job","upsert_task","get_task","delete_task","list_tasks","preview_task","claim_job","heartbeat_job","complete_job","fail_job","get_job","list_jobs"})
         for record in records.values():
             self.assertEqual(record["status"],"review")
             self.assertEqual(record["grants"],[])
@@ -163,6 +163,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.assertTrue(self.approve(target,record["id"]))
         self.assertTrue(self.raw(target,records["claim_job"])["error"])
         self.assertTrue(self.raw(target,records["list_tasks"],profile="unattended")["denied"])
+        self.assertTrue(self.raw(target,records["list_jobs"],profile="unattended")["denied"])
         print("PASS Registry discovery, review, grant and denied unattended:", target, name, flush=True)
         return records
 

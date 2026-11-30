@@ -130,7 +130,7 @@ assert.notEqual(m,w);
 const post=async(path,token,data={})=>fetch("http://127.0.0.1:8776"+path,{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(data)});
 assert.equal((await post("/mcp",w)).status,401);
 for(const op of ["claim","heartbeat","complete","fail"])assert.equal((await post("/worker/"+op,m)).status,401);
-for(const op of ["create_job","upsert_task","list_tasks","get_job"])assert.equal((await post("/worker/"+op,w)).status,404);
+for(const op of ["create_job","upsert_task","list_tasks","get_job","list_jobs"])assert.equal((await post("/worker/"+op,w)).status,404);
 assert.equal((await post("/worker/claim",w)).status,409);
 assert.equal((await post("/worker/heartbeat",w,{})).status,400);
 '
