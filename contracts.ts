@@ -32,7 +32,8 @@ export const responses = {
   heartbeat_job:z.object({affected:z.number()}).passthrough(),
   complete_job:z.object({affected:z.number()}).passthrough(),
   fail_job:z.object({affected:z.number()}).passthrough(),
-  get_job:z.object({job:storedJob.nullable()})
+  get_job:z.object({job:storedJob.nullable()}),
+  list_jobs:z.object({jobs:z.array(z.object({id:z.string().uuid(),task_id:z.string().nullable(),state:z.string(),retry_count:z.number().int().nonnegative(),created_on:z.string(),started_on:z.string().nullable(),completed_on:z.string().nullable()})),next_offset:z.number().int().nonnegative().nullable()})
 };
 export type ToolName = keyof typeof responses;
 export type ToolResponse<N extends ToolName> = z.infer<(typeof responses)[N]>;

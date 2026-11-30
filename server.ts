@@ -91,6 +91,30 @@ function createServer() {
   tool('complete_job','Complete exact attempt with structured result.',completeShape,false,completeJob);
   tool('fail_job','Fail exact attempt, subject to retry policy.',failShape,false,failJob);
   tool('get_job','Read stored job metadata and result.',{id:z.string().uuid()},true,async a=>({job:await boss.getJobById(queue,a.id)}));
+  tool('list_jobs','List recent job executions, newest first. Use get_job for full results.',{
+    task_id:z.string().optional(),
+    state:z.enum(['created','retry','active','completed','cancelled','failed']).optional(),
+    created_from:z.string().datetime({offset:true}).optional(),
+    created_to:z.string().datetime({offset:true}).optional(),
+    limit:z.number().int().min(1).max(100).default(20),
+    offset:z.number().int().min(0).max(2147483647).default(0)
+  },true,async a=>{
+    // pg-boss 12.40 findJobs is oldest-first and has no state/time-range filters.
+    // Reuse its pool and pinned schema; filter/order/limit in PostgreSQL.
+    const {rows}=await boss.getDb().executeSql(`
+      SELECT id, CASE WHEN jsonb_typeof(data->'task_id')='string' THEN data->>'task_id' END AS task_id,
+        state, retry_count, created_on, started_on, completed_on
+      FROM pgboss.job
+      WHERE name=$1
+        AND ($2::text IS NULL OR data->'task_id'=to_jsonb($2::text))
+        AND ($3::pgboss.job_state IS NULL OR state=$3::pgboss.job_state)
+        AND ($4::timestamptz IS NULL OR created_on >= $4::timestamptz)
+        AND ($5::timestamptz IS NULL OR created_on < $5::timestamptz)
+      ORDER BY created_on DESC,id DESC
+      LIMIT $6 OFFSET $7
+    `,[queue,a.task_id??null,a.state??null,a.created_from??null,a.created_to??null,a.limit+1,a.offset]);
+    return {jobs:rows.slice(0,a.limit),next_offset:rows.length>a.limit?a.offset+a.limit:null};
+  });
   return s;
 }
 const app=express();
