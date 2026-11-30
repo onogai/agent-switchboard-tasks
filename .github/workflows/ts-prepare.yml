@@ -1,7 +1,7 @@
 name: TypeScript migration preparation
 on:
-  push:
-    branches: [feat/typescript-migration]
+  pull_request:
+    branches: [feat/shared-postgres-consumer]
     paths: ['.github/workflows/ts-prepare.yml']
 permissions:
   contents: read
