@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^mcp__switchboard__telegram_send$",
+        "matcher": "^mcp__switchboard__.*$",
         "hooks": [
           {
             "type": "command",
