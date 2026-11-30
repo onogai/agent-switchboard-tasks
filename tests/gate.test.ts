@@ -8,9 +8,9 @@ test('runtime gates independent of restored Codex marker',()=>{
   const dir=mkdtempSync(join(tmpdir(),'tasks-gate-test-'));
   try{
     const old=join(dir,'enable-executor'), gate=join(dir,'runtime-gate');
-    writeFileSync(old,'');assert(!enabled(gate));
+    writeFileSync(old,'');assert(enabled(gate));
     enable(gate);assert(enabled(gate));enable(gate);
-    disable(gate);disable(gate);assert(!enabled(gate));assert(enabled(old));
-    assert(queueGate.startsWith('/tmp/'));assert(executorGate.startsWith('/tmp/'));assert.notEqual(queueGate,executorGate);
+    disable(gate);disable(gate);assert(!enabled(gate));assert(!enabled(old));
+    assert.equal(queueGate,'/runtime/queue.paused');assert.equal(executorGate,'/runtime/worker.paused');assert.notEqual(queueGate,executorGate);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });

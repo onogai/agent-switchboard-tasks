@@ -92,6 +92,14 @@ Discover recent retained executions with `list_jobs` (default 20, max 100). Opti
 
 The pinned Codex CLI 0.172.0 runs in read-only sandbox by default (workspace-write for file artifact jobs) without approval bypass, with bounded time, operator-owned model/config and fixed arguments. Private artifacts at `artifacts/<job UUID>/<retry_count>/` retain events.jsonl, stderr.log, final.json and metadata.json; results contain status, summary, usage, session ID and artifact reference. Session and authentication persist in codexhome. External effects remain at-least-once; artifact retention/cleanup and legacy rule migration are not implemented.
 
+### Per-job native Apps
+
+`data.enabled_tools` accepts existing Switchboard names plus the explicitly supported native tools `codex_apps.google_calendar.list_calendars`, `codex_apps.google_calendar.search_events`, and `codex_apps.google_calendar.read_event`. The Runner splits the allowlists and generates CLI overrides on every execution attempt, including resumes. Jobs without native tools disable native Apps; omitted `enabled_tools` preserves the existing implicit Switchboard MCP configuration.
+
+Calendar jobs use the pinned Codex app-server `config/read` (no model turn) before execution to check the effective merged Apps policy. If another App or unrequested Calendar tool is explicitly enabled by a lower configuration layer, or the policy cannot be read/verified, the job fails before starting a model turn. Remove conflicting explicit grants from the operator-owned Codex configuration; the Runner never rewrites it. The check is bounded by the job deadline and a 15-second maximum. Treat operator-owned config as immutable during an execution attempt; this is a local tool-exposure control, not an OAuth scope or security boundary against an operator changing config concurrently.
+
+Standalone tests exercise the actual pinned CLI's config merge with clean and conflicting fixtures, plus synthetic Worker execution with a changed allowlist across two invocations sharing a session. A real authenticated Calendar resume/tool-exposure smoke remains an operator acceptance check.
+
 ## Read execution artifacts
 
 Approve `tasks_get_job_artifact` in Manager for the **interactive profile only**. Logs and native sessions may contain prompts, tool data, and other sensitive information; content is returned unredacted.

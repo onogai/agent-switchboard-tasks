@@ -18,6 +18,7 @@ jobs:
       - run: npm ci --include=dev --no-audit --no-fund
       - name: Strict typecheck, deterministic build, compiled unit tests
         run: |
+          set -euo pipefail
           npm run check
           npm run build
           find dist -type f -print0 | sort -z | xargs -0 sha256sum > /tmp/tasks-build.sha256
@@ -25,6 +26,7 @@ jobs:
           sha256sum -c /tmp/tasks-build.sha256
           npm test | tee /tmp/tasks-unit.log
           grep -Eq '^# pass ([89]|[1-9][0-9]+)$' /tmp/tasks-unit.log
+          grep -q '^# fail 0$' /tmp/tasks-unit.log
           grep -q '^# skipped 0$' /tmp/tasks-unit.log
           bash -n tests/standalone.sh && bash -n tests/run-vm-suite.sh && bash -n recover.sh && sh -n worker-entry.sh
           python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("tests/core-e2e.py").read_text())'

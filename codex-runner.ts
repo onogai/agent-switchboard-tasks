@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildCodexToolOverrides, preflightNativeAppPolicy } from './codex-tool-overrides.js';
 
 const schema = fileURLToPath(new URL('./result.schema.json',import.meta.url));
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -53,12 +54,13 @@ export async function runCodex({job,deadline,signal,binary='codex',home,artifact
   if(fileArtifacts)mkdirSync(cwd,{mode:0o700});
   const args=['--ask-for-approval','never','-c','mcp_servers.switchboard.default_tools_approval_mode="approve"','exec','--sandbox',fileArtifacts?'workspace-write':'read-only','--skip-git-repo-check','--json','--output-last-message',final,'--output-schema',schema,'--cd',cwd];
   if(fileArtifacts)args.unshift('-c','sandbox_workspace_write.writable_roots=[]','-c','sandbox_workspace_write.exclude_slash_tmp=true','-c','sandbox_workspace_write.exclude_tmpdir_env_var=true','-c','sandbox_workspace_write.network_access=false');
-  // Optional per-job MCP allowlist; never accept arbitrary CLI overrides.
-  if(data.enabled_tools!==undefined){
-    const tools=data.enabled_tools;
-    if(!Array.isArray(tools)||!tools.every(t=>typeof t==='string'&&/^[a-zA-Z0-9_.-]+$/.test(t)))return finish('failed','Invalid data.enabled_tools');
-    args.unshift('-c','mcp_servers.switchboard.enabled_tools='+JSON.stringify(tools));
-  }
+  // Generate the provider-specific tool configuration for this attempt only.
+  try{
+    const overrides=buildCodexToolOverrides(data.enabled_tools);
+    await preflightNativeAppPolicy({binary,home,cwd,deadline,signal,overrides});
+    args.unshift(...overrides);
+  }catch(e){return finish('failed',e instanceof Error?e.message:'Invalid native Apps policy');}
+  if(signal.aborted||deadline<=Date.now())return finish('failed','Cancelled before runtime launch');
   if(resume)args.push('resume',resume);
   args.push('-');
   const prompt=data.instructions+'\n\nExecution contract: report succeeded only after every required action and verification is complete; otherwise report failed and describe the blocker. Return the requested status/summary JSON. For Switchboard tool calls supporting _task_id, use '+job.id.replaceAll('-','')+'.';
