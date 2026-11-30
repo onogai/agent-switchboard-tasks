@@ -44,48 +44,21 @@ services:
       retries: 12
       start_period: 20s
   tasksworker:
-        condition: service_started
-    depends_on:
-      tasks:
-        condition: service_healthy
-    environment:
-      HOME: /tmp
-      MCP_URL: "http://addon-${SWITCHBOARD_ADDON_INSTANCE}:8776/mcp"
-      MCP_TOKEN_FILE: /run/secrets/mcptoken
-      RUNNER_URL: "http://addon-${SWITCHBOARD_ADDON_INSTANCE}-tasksworker:8777"
-      WORKER_URL: "http://addon-${SWITCHBOARD_ADDON_INSTANCE}:8776/worker"
-      WORKER_TOKEN_FILE: /run/secrets/workertoken
-    volumes:
-      - type: bind
-        source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/mcptoken"
-        target: /run/secrets/mcptoken
-        read_only: true
-      - type: bind
-        source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/workertoken"
-        target: /run/secrets/workertoken
-        read_only: true
-    networks:
-      addons:
-        aliases: ["addon-${SWITCHBOARD_ADDON_INSTANCE}-tasksexecutor"]
-    read_only: true
-    tmpfs: [/tmp]
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    logging:
-      driver: json-file
-      options: {max-size: "5m", max-file: "2"}
-  tasksrunner:
     build:
       context: .
       dockerfile: Dockerfile.runner
     init: true
     user: "${HOST_UID:?}:${HOST_GID:?}"
     restart: unless-stopped
+    depends_on:
+      tasks:
+        condition: service_healthy
     environment:
       HOME: /tmp
       CODEX_HOME: /codex
       ARTIFACTS_DIR: /artifacts
-      RUNNER_TOKEN_FILE: /run/secrets/workertoken
+      WORKER_URL: "http://addon-${SWITCHBOARD_ADDON_INSTANCE}:8776/worker"
+      WORKER_TOKEN_FILE: /run/secrets/workertoken
     volumes:
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/codexhome"

@@ -1,1 +1,144 @@
-console.error('MCP request rejected')
+import express,{type ErrorRequestHandler} from 'express';
+import {requiredEnv,attemptShape as attempt,payload,type Attempt,type Payload} from './contracts.js';
+import type {CommandResponse,SendOptions} from 'pg-boss';
+import { readFileSync } from 'node:fs';
+import { timingSafeEqual } from 'node:crypto';
+import { PgBoss } from 'pg-boss';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+import {databaseConfig,safeError,QueueError} from './db-config.js';
+import {queueGate,enabled,disable} from './runtime-gate.js';
+
+function secret(name:string) {
+  const value = readFileSync(requiredEnv(name), 'utf8').trim();
+  if (value.length < 32) throw new Error('Missing or weak secret: '+name);
+  return value;
+}
+const fatal=(error:unknown):never=>{console.error('Tasks startup/runtime:',safeError(error));process.exit(1);};
+process.on('unhandledRejection',fatal);
+process.on('uncaughtException',fatal);
+let token:string,workerToken:string,boss:PgBoss;
+const queue = 'tasks2'; // persisted identity; do not rename
+try{
+  disable(queueGate);
+  token=secret('MCP_TOKEN_FILE');
+  workerToken=secret('WORKER_TOKEN_FILE');
+  if(token===workerToken)throw Error('MCP and Worker credentials must differ');
+  boss=new PgBoss({...databaseConfig(),schedule:true,supervise:true,migrate:true});
+  boss.on('error',error=>console.error('pg-boss:',safeError(error)));
+  await boss.start();
+  await boss.createQueue(queue,{
+    retryLimit:1,heartbeatSeconds:600,expireInSeconds:3600,
+    retentionSeconds:86400,deleteAfterSeconds:604800
+  });
+}catch(error){fatal(error);}
+const requireExecution=()=>{if(!enabled(queueGate))throw new QueueError('Queue execution disabled; operator approval required');};
+const opts = {
+  priority: z.number().int().min(0).max(100).default(0),
+  retry_limit: z.number().int().min(0).max(10).default(1),
+  heartbeat_seconds: z.number().int().min(10).max(86400).optional(),
+  expire_in_seconds: z.number().int().min(10).max(1209600).optional(),
+  retention_seconds: z.number().int().min(1).max(1209600).optional()
+};
+const jobOptions = (a:z.infer<z.ZodObject<typeof opts>>):SendOptions => ({
+  priority: a.priority, retryLimit: a.retry_limit,
+  ...(a.heartbeat_seconds === undefined ? {} : {heartbeatSeconds:a.heartbeat_seconds}),
+  ...(a.expire_in_seconds === undefined ? {} : {expireInSeconds:a.expire_in_seconds}),
+  ...(a.retention_seconds === undefined ? {} : {retentionSeconds:a.retention_seconds})
+});
+const reply = (value:unknown) => ({content:[{type:'text' as const,text:JSON.stringify(value)}]});
+const key = z.string().min(1).max(100);
+const settle = async (fn:(name:string,id:{id:string,retryCount:number},data?:object)=>Promise<CommandResponse>, a:Attempt, data?:object) => {
+  requireExecution();
+  const result = await fn(queue, {id:a.id,retryCount:a.retry_count}, ...(data === undefined ? [] : [data]));
+  if (result.affected !== 1) throw new QueueError('Attempt not accepted');
+  return result;
+};
+const claimJob = async()=>{
+    requireExecution();
+    const [j]=await boss.fetch<Payload>(queue,{batchSize:1,includeMetadata:true});
+    return {job:j?{id:j.id,retry_count:j.retryCount,data:j.data,priority:j.priority,heartbeat_seconds:j.heartbeatSeconds,started_on:j.startedOn,expire_in_seconds:j.expireInSeconds}:null};
+  };
+const completeShape={...attempt,result:payload.default({})};
+const failShape={...attempt,error:z.string().min(1)};
+const heartbeatJob=(a:Attempt)=>settle((name,id)=>boss.touch(name,id),a);
+const completeJob=(a:Attempt & {result:Payload})=>settle(boss.complete.bind(boss),a,a.result);
+const failJob=(a:Attempt & {error:string})=>settle(boss.fail.bind(boss),a,{error:a.error});
+function createServer() {
+  const s = new McpServer({name:'switchboard-tasks',version:'0.1.0'});
+  const tool = <S extends z.ZodRawShape>(name:string, description:string, inputSchema:S, readOnlyHint:boolean, fn:(a:z.infer<z.ZodObject<S>>)=>Promise<unknown>|unknown) =>
+    s.registerTool<z.ZodRawShape,z.ZodRawShape>(name,{description,inputSchema,annotations:{readOnlyHint,destructiveHint:!readOnlyHint}},async (a:unknown)=>{
+      try { return reply(await fn(z.object(inputSchema).parse(a))); }
+      catch(e) { return {isError:true,content:[{type:'text' as const,text:safeError(e)}]}; }
+    });
+  tool('create_job','Enqueue a standalone Job for execution by a worker.',{data:payload,...opts},false,async a=>{
+    const id=await boss.send(queue,a.data,jobOptions(a));
+    if(!id) throw new QueueError('Job not enqueued');
+    return {id};
+  });
+  tool('upsert_task','Create or replace a scheduled Task that generates Jobs. missed=once coalesces scheduler downtime, not legacy merge_next.',{key,cron:z.string().min(1),timezone:z.string().default('UTC'),missed:z.enum(['skip','once']).default('skip'),data:payload,...opts},false,async a=>{
+    await boss.schedule(queue,a.cron,{...a.data,task_id:a.data.task_id??a.key},{...jobOptions(a),key:a.key,tz:a.timezone,missed:a.missed});
+    return {task:await boss.getSchedule(queue,a.key)};
+  });
+  tool('delete_task','Delete a scheduled Task; already generated Jobs are unaffected.',{key},false,async a=>{
+    await boss.unschedule(queue,a.key);return {removed:true};
+  });
+  tool('list_tasks','List scheduled Task definitions.',{},true,async()=>({tasks:await boss.getSchedules(queue)}));
+  tool('get_task','Read one scheduled Task definition.',{key},true,async a=>({task:await boss.getSchedule(queue,a.key)??null}));
+  tool('preview_task','Preview future occurrences without creating a schedule.',{cron:z.string().min(1),timezone:z.string().default('UTC'),count:z.number().int().min(1).max(20).default(5)},true,async a=>({occurrences:boss.previewSchedule(a.cron,{tz:a.timezone,count:a.count})}));
+  tool('claim_job','Claim one ready job; retain id and retry_count for all outcome calls.',{},false,claimJob);
+  tool('heartbeat_job','Renew heartbeat for exact attempt, not absolute execution timeout.',attempt,false,heartbeatJob);
+  tool('complete_job','Complete exact attempt with structured result.',completeShape,false,completeJob);
+  tool('fail_job','Fail exact attempt, subject to retry policy.',failShape,false,failJob);
+  tool('get_job','Read stored job metadata and result.',{id:z.string().uuid()},true,async a=>({job:await boss.getJobById(queue,a.id)}));
+  return s;
+}
+const app=express();
+app.disable('x-powered-by');
+let stopping=false;
+app.get('/health',async(_req,res)=>{
+  if(stopping)return res.status(503).json({ok:false});
+  try {await boss.getSchedules(queue);res.json({ok:true});}
+  catch {res.status(503).json({ok:false});}
+});
+const authorize=(credential:string):express.RequestHandler=>(req,res,next)=>{
+  const supplied=Buffer.from(req.get('authorization')??'');
+  const expected=Buffer.from('Bearer '+credential);
+  if(supplied.length!==expected.length||!timingSafeEqual(supplied,expected))return res.status(401).json({error:'Unauthorized'});
+  if(stopping)return res.status(503).end();
+  next();
+};
+app.use('/mcp',authorize(token));
+app.post('/mcp',express.json({limit:'1mb'}),async(req,res)=>{
+  const s=createServer();
+  const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
+  res.on('close',()=>{void s.close().catch(()=>{});});
+  try {await s.connect(transport);await transport.handleRequest(req,res,req.body);}
+  catch(e){console.error('MCP:',safeError(e));if(!res.headersSent)res.status(500).json({jsonrpc:'2.0',id:null,error:{code:-32603,message:'Internal error'}});}
+});
+app.all('/mcp',(_req,res)=>res.status(405).end());
+// Only these four routes accept the Worker credential; no MCP or admin dispatch.
+app.use('/worker',authorize(workerToken));
+const workerRoute=<S extends z.ZodRawShape>(path:string,shape:S,fn:(a:z.infer<z.ZodObject<S>>)=>Promise<unknown>)=>{
+  app.post('/worker/'+path,express.json({limit:'1mb'}),async(req,res)=>{
+    const parsed=z.object(shape).safeParse(req.body);
+    if(!parsed.success)return res.status(400).json({error:'Invalid request'});
+    try{res.json(await fn(parsed.data));}
+    catch(e){res.status(e instanceof QueueError?409:503).json({error:safeError(e)});}
+  });
+};
+workerRoute('claim',{},claimJob);
+workerRoute('heartbeat',attempt,heartbeatJob);
+workerRoute('complete',completeShape,completeJob);
+workerRoute('fail',failShape,failJob);
+const rejectRequest:ErrorRequestHandler=(_error,_req,res,_next)=>{console.error('Tasks request rejected');if(!res.headersSent)res.status(400).json({error:'Invalid request'});};
+app.use(rejectRequest);
+const http=app.listen(8776,'0.0.0.0',()=>console.log('Tasks MCP ready; execution disabled'));
+async function stop(){
+  if(stopping)return;
+  stopping=true;
+  try {await new Promise(resolve=>http.close(resolve));await boss.stop();process.exit(0);}
+  catch(e){fatal(e);}
+}
+process.on('SIGTERM',()=>void stop());process.on('SIGINT',()=>void stop());
