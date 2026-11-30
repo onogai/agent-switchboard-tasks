@@ -139,11 +139,14 @@ assert.equal((await post("/worker/heartbeat",w,{})).status,400);
 dc exec -T tasksworker sh -ec 'test ! -e /run/secrets/pgpassword; test ! -e /run/secrets/mcptoken; test -r /run/secrets/workertoken'
 dc exec -T tasks sh -ec 'test ! -e /codex; test -d /codex-sessions; test -d /codex-archived-sessions; test -d /artifacts; ! touch /artifacts/read-only-probe 2>/dev/null; ! touch /codex-sessions/read-only-probe 2>/dev/null'
 echo 'PASS dedicated Worker credential and isolated secret mounts'
-# A deliberate pause persists across restart, and Core's fence is live.
+# Deliberate pause persists, but an existing attempt can still drain.
+drain_job="$(dc exec -T tasks node /app/tests/ack-smoke.js seed sentinel)"
+dc exec -T tasks node gate-smoke.js claim "$drain_job"
 dc exec -T tasks node queue-control.js disable
 dc restart tasks
 wait_queue
 dc exec -T tasks node gate-smoke.js
+dc exec -T tasks node gate-smoke.js settle "$drain_job"
 dc exec -T tasks node queue-control.js enable
 touch "$fixture_root/lifecycle/postgres-recovery.json"
 dc exec -T tasks node gate-smoke.js

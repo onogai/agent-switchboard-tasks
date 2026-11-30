@@ -19,6 +19,8 @@ services:
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/runtime"
         target: /runtime
+        bind:
+          create_host_path: false
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/../lifecycle"
         target: /lifecycle
@@ -86,6 +88,8 @@ services:
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/runtime"
         target: /runtime
+        bind:
+          create_host_path: false
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/../lifecycle"
         target: /lifecycle

@@ -14,7 +14,7 @@ import tarfile
 import unittest
 import time
 
-PIN = "095b5f2e1c12f5a9119fd6ce4f8b759a594723cb"
+PIN = "90c7fa297ee459ba936a2a1c84194841b3cc43db"
 PRE_RESUME = "e4dd2de1f9eca64d8b51191f2c7b4d8df1c5c423"
 ROOT = Path(__file__).resolve().parents[1]
 CORE = Path(os.environ["TASKS_CORE_CHECKOUT"]).resolve()
@@ -229,6 +229,19 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.svc(peer,"tasks","node","queue-control.js","enable")
             self.assertIsNone(self.call(target,peer_records["claim_job"])["job"])
             print("PASS fresh managed automatic startup and persistent pause",flush=True)
+            # Representative crash marker with a stopped worker. Run the real
+            # installed host recovery script, not a test-only control path.
+            peer_root=self.checkout/"addons"/peer
+            peer_worker=self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+peer,
+                                    "--filter","label=com.docker.compose.service=tasksworker")
+            self.docker("stop",peer_worker)
+            (peer_root/"state/runtime/inflight.json").write_text(json.dumps({"phase":"claim"}))
+            self.assertTrue(self.raw(target,peer_records["claim_job"])["error"])
+            result=subprocess.run([str(peer_root/"source/recover.sh")],input=peer+"\n",text=True,
+                                  env=self.env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=60)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIsNone(self.call(target,peer_records["claim_job"])["job"])
+            print("PASS installed recover.sh acknowledges local recovery",flush=True)
             self.svc(peer,"tasks","sh","-ec","test -d /codex-sessions; test -d /codex-archived-sessions; test ! -e /codex")
             print("PASS fresh managed artifact installation without manual mkdir",flush=True)
             name,records,ident,marker=records_by_target[target]
@@ -241,7 +254,6 @@ print('RESULT='+json.dumps(asyncio.run(run())))
                      ident[0]["database"])
             print("PASS independent allocations, Registry routing and denied cross-DB access",flush=True)
             # Reuse representative pre-update artifacts and native history.
-            # Leave archived_sessions absent to prove automatic provisioning.
             root=self.checkout/"addons"/name
             old_job=self.call(target,records["list_jobs"])["jobs"][0]["id"]
             session="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"

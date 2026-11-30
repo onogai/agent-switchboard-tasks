@@ -41,8 +41,8 @@ get_container(){
 }
 queue="$(get_container tasks)"
 worker="$(get_container tasksworker)"
-if [[ ! -e "$root/state/runtime/inflight.json" ]]; then
-  echo 'No unresolved local execution. No recovery action needed.'
+if ! docker exec "$queue" node queue-control.js recovery-status; then
+  echo 'No actionable local recovery; no containers changed.'
   exit 0
 fi
 docker exec "$queue" node queue-control.js status
@@ -51,6 +51,7 @@ cat "$root/state/runtime/inflight.json"; echo
 echo 'Review the Job, its attempt and external effects before acknowledging.'
 read -r -p "Type $name to confirm reconciliation and resume automatic operation: " answer
 [[ "$answer" == "$name" ]] || { echo 'Recovery cancelled'; exit 1; }
+docker exec "$queue" node queue-control.js recovery-status
 docker stop "$worker" >/dev/null
 docker exec "$queue" node queue-control.js recover --yes
 docker start "$worker" >/dev/null

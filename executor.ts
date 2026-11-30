@@ -1,13 +1,13 @@
 import {requiredEnv,parseResponse,runnerResultSchema,type ClaimedJob,type Payload,type RunnerRequest,type RunnerResult} from './contracts.js';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import {workerBlock,hasAttempt,beginAttempt,recordAttempt,clearAttempt,markRecovery,claimBlockedPrefix,recoveryCommand} from './runtime-gate.js';
+import {workerBlock,recoveryBlock,hasAttempt,beginAttempt,recordAttempt,clearAttempt,markRecovery,claimBlockedPrefix,recoveryCommand} from './runtime-gate.js';
 export interface Runner {
   ready():Promise<{ready:boolean,reason?:string}>;
   run(request:RunnerRequest & {signal:AbortSignal}):Promise<RunnerResult>;
 }
 export async function runExecutor(runner:Runner){
-  if(hasAttempt())markRecovery('Previous local operation was not confirmed; inspect inflight.json');
+  if(hasAttempt())markRecovery(recoveryBlock()||'Previous local operation was not confirmed; inspect inflight.json');
   const token=readFileSync(requiredEnv('WORKER_TOKEN_FILE'),'utf8').trim();
   const base=requiredEnv('WORKER_URL');
   type WorkerOperation='claim_job'|'heartbeat_job'|'complete_job'|'fail_job';

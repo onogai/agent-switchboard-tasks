@@ -78,7 +78,10 @@ export function recoveryBlock():string|null{
   try{return workerAlive()?null:'Interrupted local '+j.phase;}catch{return 'Cannot verify local execution ownership';}
 }
 export function queueBlock():string|null{
-  return coreBlock()||recoveryBlock()||(!enabled(queueGate)?'Operator pause':null);
+  try{
+    if(!lstatSync(root).isDirectory())return 'Runtime state directory unavailable';
+    return coreBlock()||recoveryBlock()||(!enabled(queueGate)?'Operator pause':null);
+  }catch{return 'Runtime state unavailable';}
 }
 export function workerBlock():string|null{
   return queueBlock()||(!enabled(executorGate)?'Operator pause':null);
