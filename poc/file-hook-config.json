@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^mcp__switchboard__telegram_send$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /app/file-artifact-hook.mjs"
+          }
+        ]
+      }
+    ]
+  }
+}
