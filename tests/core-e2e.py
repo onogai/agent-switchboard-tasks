@@ -14,7 +14,7 @@ import tarfile
 import unittest
 import time
 
-PIN = "2a259a5ddc53d831dd550622e0d3f8bd562541be"
+PIN = "bc56ca01381004906203fda5f9535f048bd14c01"
 ROOT = Path(__file__).resolve().parents[1]
 CORE = Path(os.environ["TASKS_CORE_CHECKOUT"]).resolve()
 if os.environ.get("TASKS_DISPOSABLE_DOCKER") != "1" or os.getuid() == 0:
@@ -289,13 +289,19 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             original_meta=meta.read_bytes()
             try:
                 meta.write_bytes(b"{}")
-                diagnostic=self.cli("addon","restore-state",name,snapshot,"--yes",expected_error="Snapshot verification failed (StateSnapshotError)")
+                diagnostic=self.cli("addon","restore-state",name,snapshot,"--no-start","--yes",expected_error="Snapshot verification failed (StateSnapshotError)")
                 self.assertIn("Snapshot belongs to another add-on",diagnostic)
                 self.assertEqual(self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+name),"")
             finally:
                 meta.write_bytes(original_meta)
-            self.cli("addon","restore-state",name,snapshot,"--yes","--dry-run")
-            self.cli("addon","restore-state",name,snapshot,"--yes")
+            self.cli("addon","restore-state",name,snapshot,"--no-start","--yes","--dry-run")
+            self.cli("addon","restore-state",name,snapshot,"--no-start","--yes")
+            self.assertEqual(self.docker("ps","-aq","--filter","label=com.docker.compose.project=switchboard-addon-"+name),"")
+            self.assertEqual(json.loads((root/"postgres-recovery.json").read_text())["phase"],"offline-ready")
+            self.assertEqual((effects/"counter").read_text(),"effect\n")
+            self.cli("addon","resume-restore",name,"--yes")
+            self.assertFalse((root/"postgres-recovery.json").exists())
+            print("PASS offline restore and explicit resume",flush=True)
             # Repeat the external claim to prove the restored gate is not transient.
             for _ in range(3):
                 self.assertTrue(self.raw(target,records["claim_job"])["error"])
@@ -311,8 +317,8 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             print("PASS failed update, real snapshot restore, ignored historical opt-in and external claim fence",flush=True)
             # Exercise abrupt CLI death after real DB and local-state mutation
             # and before Compose recreation, retaining the real Core fence.
-            # This tests the current accepted Core's recovery boundary; it is
-            # not evidence of the proposed restore-without-start feature.
+            # Retain the existing interruption regression for default restore;
+            # the offline restore contract was tested above.
             self.cli("addon","stop",name)
             marker_file=root/"state"/"artifacts"/"post-snapshot-fixture"
             marker_file.write_text("post snapshot state")
