@@ -1,3 +1,5 @@
+import {spawn} from 'node:child_process';
+
 // Only operator-reviewed native app tools may be requested by a Job.
 // This is an exposure allowlist, not a replacement for provider permissions.
 const calendarApp='connector_947e0d954944416db111db556030eea6';
@@ -72,4 +74,66 @@ export function verifyNativeAppPolicy(config:unknown,overrides:readonly string[]
       throw Error('Requested Calendar tool not enabled in effective policy');
   }
   if(!Object.hasOwn(apps,calendarApp))throw Error('Calendar missing from effective Codex policy');
+}
+
+type PolicyProbe={binary:string,home:string,cwd:string,deadline:number,signal:AbortSignal,overrides:readonly string[]};
+
+// No model turn, credential read, or configuration write. Use Codex's own
+// resolver with the exact same cwd and overrides as the upcoming invocation.
+export async function preflightNativeAppPolicy({binary,home,cwd,deadline,signal,overrides}:PolicyProbe):Promise<void>{
+  if(!overrides.includes('features.apps=true'))return;
+  const timeoutMs=Math.min(15000,deadline-Date.now());
+  if(signal.aborted||timeoutMs<=0)throw Error('Cancelled before native Apps policy check');
+  await new Promise<void>((resolve,reject)=>{
+    const child=spawn(binary,[...overrides,'app-server'],{
+      cwd,env:{PATH:process.env.PATH,HOME:process.env.HOME,CODEX_HOME:home,LANG:'C.UTF-8'},
+      stdio:['pipe','pipe','pipe'],detached:true
+    });
+    let done=false,verified=false,failure:Error|undefined,buffer='',bytes=0,initialized=false;
+    const finish=(error?:Error)=>{
+      if(done)return;
+      done=true;failure=error;verified=!error;
+      // This is a short-lived private diagnostics process, never the Runner.
+      if(child.pid)try{process.kill(-child.pid,'SIGKILL');}catch{child.kill('SIGKILL');}
+      child.stdin.destroy();
+    };
+    const abort=()=>finish(Error('Cancelled during native Apps policy check'));
+    const timer=setTimeout(()=>finish(Error('Native Apps policy check timed out')),timeoutMs);
+    const send=(message:unknown)=>child.stdin.write(JSON.stringify(message)+'\n');
+    child.stdin.on('error',()=>finish(Error('Native Apps policy check input failed')));
+    child.stderr.resume(); // never persist config-server diagnostics or secrets
+    child.on('error',()=>finish(Error('Cannot start Codex native Apps policy check')));
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data',(chunk:string)=>{
+      if(done)return;
+      bytes+=Buffer.byteLength(chunk);
+      if(bytes>4*1024*1024){finish(Error('Native Apps policy response exceeded limit'));return;}
+      buffer+=chunk;
+      let end:number;
+      while(!done&&(end=buffer.indexOf('\n'))>=0){
+        const line=buffer.slice(0,end);buffer=buffer.slice(end+1);
+        if(!line.trim())continue;
+        try{
+          const reply=object(JSON.parse(line));
+          if(reply.id===1){
+            if(reply.error||!reply.result||initialized)throw Error('Codex configuration initialization failed');
+            initialized=true;
+            send({method:'initialized'});
+            send({id:2,method:'config/read',params:{cwd,include_layers:false}});
+          }else if(reply.id===2){
+            if(!initialized||reply.error)throw Error('Codex effective configuration unavailable');
+            verifyNativeAppPolicy(object(reply.result).config,overrides);
+            finish();
+          }
+        }catch(e){finish(e instanceof Error&&!(e instanceof SyntaxError)?e:Error('Invalid Codex policy response'));}
+      }
+    });
+    child.on('close',()=>{
+      clearTimeout(timer);signal.removeEventListener('abort',abort);
+      if(verified)resolve();else reject(failure??Error('Codex exited before native Apps policy was verified'));
+    });
+    signal.addEventListener('abort',abort,{once:true});
+    if(signal.aborted){abort();return;}
+    send({id:1,method:'initialize',params:{clientInfo:{name:'tasks-policy',version:'1.0'},capabilities:{experimentalApi:true}}});
+  });
 }
