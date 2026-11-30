@@ -18,13 +18,12 @@ function secret(name:string) {
 const fatal=(error:unknown):never=>{console.error('Tasks startup/runtime:',safeError(error));process.exit(1);};
 process.on('unhandledRejection',fatal);
 process.on('uncaughtException',fatal);
-let token:string,workerToken:string,boss:PgBoss;
+const token=secret('MCP_TOKEN_FILE'),workerToken=secret('WORKER_TOKEN_FILE');
+if(token===workerToken)fatal(Error('MCP and Worker credentials must differ'));
+let boss:PgBoss;
 const queue = 'tasks2'; // persisted identity; do not rename
 try{
   disable(queueGate);
-  token=secret('MCP_TOKEN_FILE');
-  workerToken=secret('WORKER_TOKEN_FILE');
-  if(token===workerToken)throw Error('MCP and Worker credentials must differ');
   boss=new PgBoss({...databaseConfig(),schedule:true,supervise:true,migrate:true});
   boss.on('error',error=>console.error('pg-boss:',safeError(error)));
   await boss.start();
