@@ -18,7 +18,7 @@ jobs:
       - run: |
           npm run check && npm test
           bash -n tests/standalone.sh && bash -n tests/run-vm-suite.sh
-          node --check tests/ack-proxy.mjs && node --check tests/ack-smoke.mjs && node --check executor-control.mjs
+          node --check tests/ack-proxy.mjs && node --check tests/ack-smoke.mjs && node --check executor-control.mjs && node --check tests/external-worker.mjs
           python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("tests/core-e2e.py").read_text())'
   standalone:
     runs-on: ubuntu-latest

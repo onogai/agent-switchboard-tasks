@@ -198,12 +198,38 @@ print('RESULT='+json.dumps(asyncio.run(run())))
                 self.assertEqual(after[upstream]["grants"],["interactive"])
             print("PASS safe-state update, stable identity and Registry grants",flush=True)
             # Snapshot with enabled runtime, a claimed job and a queued job.
-            # No model execution, no external workers or real credentials.
+            # No model execution or real credentials; independent synthetic worker.
             self.svc(name,"tasks","node","queue-control.mjs","enable")
             # No real authentication is present in this disposable installation.
             # Claim the synthetic active attempt before enabling the runner marker.
-            active=self.call(target,records["create_job"],{"data":{"marker":"active"},"expire_in_seconds":3600})["id"]
-            self.assertEqual(self.call(target,records["claim_job"])["job"]["id"],active)
+            active=self.call(target,records["create_job"],{"data":{"marker":"active"},"priority":100,"retry_limit":1,"heartbeat_seconds":60,"expire_in_seconds":120})["id"]
+            root=self.checkout/"addons"/name
+            effects=self.base/"external-effects"
+            effects.mkdir(mode=0o700)
+            queue_id=self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+name,"--filter","label=com.docker.compose.service=tasks")
+            image=self.docker("inspect","-f","{{.Image}}",queue_id)
+            network=self.docker("inspect","-f","{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}",queue_id)
+            worker="tasks-external-"+name
+            self.docker("run","-d","--name",worker,"--network",network,"--user",str(os.getuid())+":"+str(os.getgid()),
+                        "--read-only","--tmpfs","/tmp","--cap-drop","ALL","--security-opt","no-new-privileges:true",
+                        "--mount",f"type=bind,src={root/'state/secrets/mcptoken'},dst=/run/secrets/mcptoken,readonly",
+                        "--mount",f"type=bind,src={effects},dst=/effects",
+                        "-e","MCP_TOKEN_FILE=/run/secrets/mcptoken","-e",f"MCP_URL=http://addon-{name}:8776/mcp",
+                        "-e","TEST_JOB_ID="+active,image,"node","tests/external-worker.mjs")
+            try:
+                for _ in range(30):
+                    if (effects/"attempt.json").is_file(): break
+                    time.sleep(1)
+                old_attempt=json.loads((effects/"attempt.json").read_text())
+                self.assertEqual(old_attempt,{"id":active,"retry_count":0})
+                self.assertEqual((effects/"counter").read_text(),"effect\n")
+                self.assertEqual(self.call(target,records["get_job"],{"id":active})["job"]["state"],"active")
+                self.svc(name,"tasks","node","queue-control.mjs","disable")
+                self.docker("stop","-t","2",worker)
+                self.assertEqual(self.docker("inspect","-f","{{.State.Running}}",worker),"false")
+            finally:
+                self.docker("rm","-fv",worker)
+            print("PASS independent external worker quiesced with persisted effect and abandoned attempt",flush=True)
             queued=self.call(target,records["create_job"],{"data":{"marker":"queued"}})["id"]
             self.svc(name,"tasksrunner","touch","/tmp/switchboard-tasks-runner-enabled","/codex/enable-executor")
             # Real production runner has no Codex login; confirm no work ran.
@@ -255,11 +281,32 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.svc(name,"tasksexecutor","node","runner-gate-smoke.mjs")
             self.assertEqual(self.call(target,records["get_job"],{"id":queued})["job"]["state"],"created")
             self.assertIsNotNone(self.call(target,records["get_job"],{"id":active})["job"])
+            self.assertEqual((effects/"counter").read_text(),"effect\n")
+            self.assertEqual(self.svc(name,"tasksexecutor","node","executor-control.mjs","status"),"Local executor: disabled")
             self.assertEqual(self.svc(name,"tasksrunner","sh","-c","find /artifacts -name metadata.json | wc -l"),"0")
             self.svc(name,"tasksrunner","test","-f","/codex/enable-executor")
             print("PASS failed update, real snapshot restore, ignored historical opt-in and external claim fence",flush=True)
-            # Explicit approval resumes claims, but never runs a model.
+            # Native expiry/retry while claims are disabled. Only then approve
+            # an operator reconciliation claim, never replay the external effect.
+            for _ in range(240):
+                restored=self.call(target,records["get_job"],{"id":active})["job"]
+                if restored["state"]=="retry": break
+                time.sleep(1)
+            self.assertEqual(restored["state"],"retry","Old attempt must be invalidated before reapproval")
+            # Wait for the native retry delay before allowing a claim; otherwise
+            # the unrelated queued job could be selected first.
+            time.sleep(5)
             self.svc(name,"tasks","node","queue-control.mjs","enable")
+            new_attempt=self.call(target,records["claim_job"])["job"]
+            self.assertEqual(new_attempt["id"],active)
+            self.assertEqual(new_attempt["retry_count"],1)
+            for tool in ("heartbeat_job","complete_job","fail_job"):
+                args=dict(old_attempt)
+                if tool=="fail_job": args["error"]="stale external attempt"
+                self.assertTrue(self.raw(target,records[tool],args)["error"],tool)
+            self.call(target,records["complete_job"],{"id":active,"retry_count":1,"result":{"reconciled":True}})
+            self.assertEqual((effects/"counter").read_text(),"effect\n")
+            print("PASS old external attempt rejected after native expiry/reclaim; reconciliation did not repeat persisted effect",flush=True)
             self.assertEqual(self.call(target,records["claim_job"])["job"]["id"],queued)
             self.svc(name,"tasks","node","queue-control.mjs","disable")
             print("PASS explicit post-restore approval",flush=True)
