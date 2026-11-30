@@ -133,16 +133,18 @@ for i in $(seq 1 25); do
 done
 # Runner connection abort must cancel the synthetic process, not report clean success.
 python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["status"]=="failed" and "Cancelled" in m["summary"]' "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
-dc exec -T tasksrunner node auth.mjs disable
 dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
 docker start "$db" >/dev/null
 for i in $(seq 1 60); do
   if dc exec -T tasks node -e 'fetch("http://127.0.0.1:8776/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null; then break; fi
   sleep 1
 done
-dc restart tasksexecutor
+dc kill -s SIGKILL tasksexecutor
+dc up -d --no-deps tasksexecutor
+sleep 5
 dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
 dc exec -T tasks node outage-job-smoke.mjs recover "$job"
+echo 'PASS executor crash/restart after heartbeat ambiguity with queue and runner enabled'
 test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
 dc exec -T tasksrunner node auth.mjs disable
 dc exec -T tasks node queue-control.mjs disable
@@ -199,6 +201,7 @@ for tool in claim_job complete_job fail_job; do
   docker start "$fault_container" >/dev/null
   sleep 5
   docker exec "$fault_container" node executor-control.mjs status | grep 'disabled'
+  ack check "$tool" "$job"
   ack check sentinel "$sentinel"
   test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
   docker rm -fv "$fault_container" >/dev/null
@@ -214,6 +217,59 @@ for tool in claim_job complete_job fail_job; do
   echo "PASS real lost $tool acknowledgement: no runtime replay or subsequent claim"
   echo "PASS executor crash/restart/recreate after $tool ambiguity"
 done
+# Real settlement transaction interrupted before commit. Lock the active job
+# row during the synthetic runtime, observe a blocked UPDATE, terminate its
+# backend before releasing the lock. No application test hooks.
+echo 'Checking settlement interrupted before commit'
+job="$(ack seed precommit)"
+dc up -d --no-deps tasksexecutor
+for i in $(seq 1 30); do
+  if dc logs --no-color tasksexecutor 2>&1 | grep -q 'Executor connected'; then break; fi
+  sleep 1
+done
+dc exec -T tasksexecutor node executor-control.mjs enable
+for i in $(seq 1 30); do
+  if grep -q thread.started "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/events.jsonl" 2>/dev/null; then break; fi
+  sleep 1
+done
+grep -q thread.started "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/events.jsonl"
+ack check claim_job "$job"
+sql(){ docker exec -u postgres "$db" psql -XAt -v ON_ERROR_STOP=1 -U postgres -d "$SWITCHBOARD_POSTGRES_DB" -c "$1"; }
+docker exec -u postgres -e PGAPPNAME=tasks-ci-settlement-lock "$db" psql -XAt -v ON_ERROR_STOP=1 -U postgres -d "$SWITCHBOARD_POSTGRES_DB" -c "BEGIN; SELECT id FROM pgboss.job WHERE name='tasks2' AND id='$job' FOR UPDATE; SELECT pg_sleep(60); ROLLBACK;" > "$SWITCHBOARD_ADDON_STATE/lock.log" 2>&1 &
+locker_process=$!
+locker=""
+for i in $(seq 1 20); do
+  locker="$(sql "SELECT pid FROM pg_stat_activity WHERE application_name='tasks-ci-settlement-lock' AND wait_event='PgSleep'")"
+  [[ "$locker" =~ ^[0-9]+$ ]] && break
+  sleep 0.2
+done
+[[ "$locker" =~ ^[0-9]+$ ]]
+blocked=""
+for i in $(seq 1 200); do
+  blocked="$(sql "SELECT pid FROM pg_stat_activity WHERE usename='$SWITCHBOARD_POSTGRES_USER' AND $locker = ANY(pg_blocking_pids(pid)) AND query ~* 'update'")"
+  [[ "$blocked" =~ ^[0-9]+$ ]] && break
+  sleep 0.15
+done
+[[ "$blocked" =~ ^[0-9]+$ ]]
+[[ "$(sql "SELECT pg_terminate_backend($blocked)")" == t ]]
+[[ "$(sql "SELECT pg_terminate_backend($locker)")" == t ]]
+wait "$locker_process" || true
+for i in $(seq 1 20); do
+  if dc exec -T tasksexecutor node executor-control.mjs status | grep -q 'disabled'; then break; fi
+  sleep 1
+done
+dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
+ack check claim_job "$job"
+test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
+test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
+sentinel="$(ack seed sentinel)"
+sleep 5
+ack check claim_job "$job"
+ack check sentinel "$sentinel"
+test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
+ack finish claim_job "$job"
+ack finish sentinel "$sentinel"
+echo 'PASS settlement DB backend disconnected before commit; attempt remains active and no blind retry'
 # Prove explicit local approval actually resumes a previously disabled worker.
 sentinel="$(ack seed sentinel)"
 dc up -d --no-deps tasksexecutor
