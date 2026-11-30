@@ -243,7 +243,16 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.cli("addon","update",name,"--safe-state")
             self.assertTrue((home/"archived_sessions").is_dir())
             self.assertEqual(self.identity(name),ident)
-            after={t["upstream_name"]:t for t in self.tools(target,name)}
+            # Core requests Registry refresh asynchronously (5-second loop).
+            # Wait for discovery, not approval, before inspecting the new tool.
+            deadline=time.monotonic()+60
+            while True:
+                after={t["upstream_name"]:t for t in self.tools(target,name)}
+                if "get_job_artifact" in after:
+                    break
+                if time.monotonic()>=deadline:
+                    self.fail("Registry did not discover get_job_artifact after managed update")
+                time.sleep(1)
             for upstream,record in records.items():
                 self.assertEqual(after[upstream]["id"],record["id"])
                 self.assertEqual(after[upstream]["public_name"],record["public_name"])
