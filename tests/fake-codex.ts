@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync, mkdirSync, appendFileSync, existsSync } from 'node:fs';
 import {join} from 'node:path';
 const a=process.argv.slice(2);
-if(a[0]==='login'&&a[1]==='status')process.exit(0);
+if(a[0]==='login'&&a[1]==='status')process.exit(existsSync(join(process.env.CODEX_HOME!,'test-login-ready'))?0:1);
 const out=a[a.indexOf('--output-last-message')+1];
 const prompt=readFileSync(0,'utf8');
 if(!prompt.includes('synthetic executor test'))process.exit(2);

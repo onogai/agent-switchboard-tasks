@@ -9,7 +9,7 @@ await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1
 try{
   {
     const r=await client.callTool({name:'claim_job',arguments:{}});
-    assert(r.isError);assert.match(mcpText(r).text,/operator approval required/);
+    assert(r.isError);assert.match(mcpText(r).text,/Queue claims blocked:/);
   }
   console.log('PASS queue gate');
 }finally{await client.close();}

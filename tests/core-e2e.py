@@ -14,8 +14,8 @@ import tarfile
 import unittest
 import time
 
-PIN = "32809850f308f326dc31673f5cbb8d57fdebde4f"
-PRE_ARTIFACTS = "a080e14d5c996a262aaa2f223a1dac6b77bfc2a6"
+PIN = "095b5f2e1c12f5a9119fd6ce4f8b759a594723cb"
+PRE_RESUME = "e4dd2de1f9eca64d8b51191f2c7b4d8df1c5c423"
 ROOT = Path(__file__).resolve().parents[1]
 CORE = Path(os.environ["TASKS_CORE_CHECKOUT"]).resolve()
 if os.environ.get("TASKS_DISPOSABLE_DOCKER") != "1" or os.getuid() == 0:
@@ -43,16 +43,23 @@ class TasksE2E(harness.RealPostgresRegistryTests):
         self.helper_image="tasks-e2e-helper:"+self.base.name.lower()
         self.addCleanup(self.docker,"image","rm",self.helper_image)
         self.docker("build","--target","test","-t",self.helper_image,str(self.fixture))
-        self.fixture_revision(PRE_ARTIFACTS)
+        self.fixture_revision(PRE_RESUME)
         # Test-only trace exposes the static snapshot rejection reason without
         # modifying the accepted Core sources or printing frame locals.
         trace_dir=self.base/"snapshot-diagnostics"
         trace_dir.mkdir(mode=0o700)
         (trace_dir/"sitecustomize.py").write_text("""
-import sys,os
+import sys,os,subprocess
 from pathlib import Path
 def trace(frame,event,arg):
     if event == "call":
+        if (os.environ.get("TASKS_TEST_CANDIDATE") and frame.f_code.co_name == "probe_mcp_endpoint"
+                and Path(frame.f_code.co_filename).name == "mcp_installer.py"):
+            name=os.environ["TASKS_TEST_CANDIDATE"]
+            container="switchboard-addon-"+name+"-tasks-1"
+            code='''import {readFileSync} from "node:fs"; import {Client} from "@modelcontextprotocol/sdk/client/index.js"; import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js"; const token=readFileSync(process.env.MCP_TOKEN_FILE,"utf8").trim(); const c=new Client({name:"candidate-check",version:"1"}); await c.connect(new StreamableHTTPClientTransport(new URL("http://127.0.0.1:8776/mcp"),{requestInit:{headers:{Authorization:"Bearer "+token}}})); try { const r=await c.callTool({name:"claim_job",arguments:{}}); if(!r.isError||!r.content.some(x=>x.type==="text"&&x.text.includes("Core maintenance/recovery fence")))throw Error("Candidate allowed external claim"); const w=readFileSync(process.env.WORKER_TOKEN_FILE,"utf8").trim(); const reply=await fetch("http://127.0.0.1:8776/worker/claim",{method:"POST",headers:{Authorization:"Bearer "+w,"Content-Type":"application/json"},body:"{}"}); if(reply.status!==409||!(await reply.text()).includes("Core maintenance/recovery fence"))throw Error("Candidate allowed local claim"); }finally{await c.close();}'''
+            subprocess.run(["docker","exec",container,"node","--input-type=module","-e",code],check=True,timeout=30)
+            print("PASS candidate MCP and Worker REST claims fenced",flush=True)
         return trace if Path(frame.f_code.co_filename).name in {"addon_state_snapshot.py","addon_cli.py","postgres_backup.py"} else None
     if (event == "return" and os.environ.get("TASKS_TEST_INTERRUPT_AFTER_RESTORE") == "1"
             and Path(frame.f_code.co_filename).name == "postgres_backup.py"
@@ -78,13 +85,15 @@ sys.settrace(trace)
             tar.extractall(self.fixture, filter="data")
         self.fixture_commit("Actual Tasks "+git(ROOT,"rev-parse",ref))
 
-    def cli(self, *args, expected_error=None, expected_status=None, interrupt_after_restore=False):
+    def cli(self, *args, expected_error=None, expected_status=None, interrupt_after_restore=False, candidate_check=None):
         # The parent harness intentionally suppresses all stderr on failure.
         # Capture local fixture diagnostics before its automatic teardown.
         print("Core CLI:", " ".join(args[:2]), flush=True)
         env=self.env.copy()
         if args[:2] in {("addon","update"),("addon","restore-state")}:
             env["PYTHONPATH"]=str(self.snapshot_trace_dir)+os.pathsep+env.get("PYTHONPATH","")
+        if candidate_check:
+            env["TASKS_TEST_CANDIDATE"]=candidate_check
         if interrupt_after_restore:
             assert args[:2] == ("addon","restore-state")
             env["TASKS_TEST_INTERRUPT_AFTER_RESTORE"]="1"
@@ -128,6 +137,8 @@ sys.settrace(trace)
             self.fail("Core CLI failed (exit %s)" % result.returncode)
         if expected_error is not None:
             self.fail("Expected CLI rejection: "+expected_error)
+        if candidate_check:
+            self.assertIn("PASS candidate MCP and Worker REST claims fenced",result.stdout)
         return result.stdout.strip()
 
     def identity(self, name):
@@ -157,23 +168,24 @@ print('RESULT='+json.dumps(asyncio.run(run())))
         self.assertFalse(result["denied"]);self.assertFalse(result["error"])
         return json.loads(result["text"][0])
 
-    def install_tasks(self,target,name,*,artifacts=False):
+    def install_tasks(self,target,name,*,automatic=False):
         self.cli("addon",harness.FIXTURE_URL,"--target",target,"--name",name)
         records={t["upstream_name"]:t for t in self.tools(target,name)}
         expected={"create_job","upsert_task","get_task","delete_task","list_tasks","preview_task","claim_job","heartbeat_job","complete_job","fail_job","get_job","list_jobs"}
-        if artifacts:
-            expected.add("get_job_artifact")
+        expected.add("get_job_artifact")
         self.assertEqual(set(records),expected)
         for record in records.values():
             self.assertEqual(record["status"],"review")
             self.assertEqual(record["grants"],[])
             self.assertTrue(self.raw(target,record)["denied"])
             self.assertTrue(self.approve(target,record["id"]))
-        self.assertTrue(self.raw(target,records["claim_job"])["error"])
+        if automatic:
+            self.assertIsNone(self.call(target,records["claim_job"])["job"])
+        else:
+            self.assertTrue(self.raw(target,records["claim_job"])["error"])
         self.assertTrue(self.raw(target,records["list_tasks"],profile="unattended")["denied"])
         self.assertTrue(self.raw(target,records["list_jobs"],profile="unattended")["denied"])
-        if artifacts:
-            self.assertTrue(self.raw(target,records["get_job_artifact"],profile="unattended")["denied"])
+        self.assertTrue(self.raw(target,records["get_job_artifact"],profile="unattended")["denied"])
         print("PASS Registry discovery, review, grant and denied unattended:", target, name, flush=True)
         return records
 
@@ -200,7 +212,7 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.assertEqual(self.call(target,records["get_task"],{"key":marker})["task"]["key"],marker)
             self.assertEqual(ident,self.identity(name))
             records_by_target[target]=(name,records,ident,marker)
-            self.assertEqual(self.svc(name,"tasksworker","node","executor-control.js","status"),"Local executor: disabled")
+            self.assertIn("Local executor: disabled",self.svc(name,"tasksworker","node","executor-control.js","status"))
             print("PASS installation, restart, preserved identity and Worker gate:",target,name,flush=True)
         self.assertNotEqual(records_by_target["portable"][2][0],records_by_target["production"][2][0])
         # Second instance on the same shared network; no cross-instance alias routing.
@@ -210,7 +222,13 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             # Use the new package for the fresh peer, retaining the original
             # installations for update and deployment-layout checks.
             self.fixture_revision("HEAD")
-            peer_records=self.install_tasks(target,peer,artifacts=True)
+            peer_records=self.install_tasks(target,peer,automatic=True)
+            self.svc(peer,"tasks","node","queue-control.js","disable")
+            self.cli("addon","restart",peer)
+            self.assertTrue(self.raw(target,peer_records["claim_job"])["error"])
+            self.svc(peer,"tasks","node","queue-control.js","enable")
+            self.assertIsNone(self.call(target,peer_records["claim_job"])["job"])
+            print("PASS fresh managed automatic startup and persistent pause",flush=True)
             self.svc(peer,"tasks","sh","-ec","test -d /codex-sessions; test -d /codex-archived-sessions; test ! -e /codex")
             print("PASS fresh managed artifact installation without manual mkdir",flush=True)
             name,records,ident,marker=records_by_target[target]
@@ -234,36 +252,29 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             home=root/"state"/"codexhome"
             day=home/"sessions"/"2026"/"11"/"30"
             day.mkdir(mode=0o700,parents=True)
-            self.assertFalse((home/"archived_sessions").exists())
+            self.assertTrue((home/"archived_sessions").is_dir())
             native=json.dumps({"type":"session_meta","payload":{"id":session}})+"\n"
             (day/("rollout-2026-11-30T12-30-00-"+session+".jsonl")).write_text(native)
             (home/"auth.json").write_text("fixture-only-private")
             self.cli("addon","update",name,"--safe-state","--dry-run")
-            self.assertFalse((home/"archived_sessions").exists())
-            self.cli("addon","update",name,"--safe-state")
-            self.assertTrue((home/"archived_sessions").is_dir())
+            self.assertFalse((root/"state/runtime").exists())
+            candidate_job=self.call(target,records["create_job"],{"data":{"marker":"candidate-block"}})["id"]
+            self.cli("addon","update",name,"--safe-state",candidate_check=name)
+            self.assertTrue((root/"state/runtime").is_dir())
             self.assertEqual(self.identity(name),ident)
-            # Core requests Registry refresh asynchronously (5-second loop).
-            # Wait for discovery, not approval, before inspecting the new tool.
-            deadline=time.monotonic()+60
-            while True:
-                after={t["upstream_name"]:t for t in self.tools(target,name)}
-                if "get_job_artifact" in after:
-                    break
-                if time.monotonic()>=deadline:
-                    self.fail("Registry did not discover get_job_artifact after managed update")
-                time.sleep(1)
+            self.assertEqual(self.call(target,records["get_job"],{"id":candidate_job})["job"]["state"],"created")
+            claimed=self.call(target,records["claim_job"])["job"]
+            self.assertEqual(claimed["id"],candidate_job)
+            self.call(target,records["complete_job"],{"id":candidate_job,"retry_count":claimed["retry_count"]})
+            print("PASS candidate fenced and automatic claims after managed update",flush=True)
+            after={t["upstream_name"]:t for t in self.tools(target,name)}
             for upstream,record in records.items():
                 self.assertEqual(after[upstream]["id"],record["id"])
                 self.assertEqual(after[upstream]["public_name"],record["public_name"])
                 self.assertEqual(after[upstream]["grants"],["interactive"])
             added=after["get_job_artifact"]
-            self.assertEqual(set(after),set(records)|{"get_job_artifact"})
-            self.assertEqual(added["status"],"review")
-            self.assertEqual(added["grants"],[])
+            self.assertEqual(set(after),set(records))
             args={"job_id":old_job,"artifact":"events"}
-            self.assertTrue(self.raw(target,added,args)["denied"])
-            self.assertTrue(self.approve(target,added["id"]))
             self.assertTrue(self.raw(target,added,args,profile="unattended")["denied"])
             self.assertEqual(self.call(target,added,args)["text"],events)
             self.assertEqual(self.call(target,added,{**args,"artifact":"session"})["text"],native)
@@ -359,21 +370,20 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.cli("addon","restore-state",name,snapshot,"--no-start","--yes","--dry-run")
             self.cli("addon","restore-state",name,snapshot,"--no-start","--yes")
             self.assertEqual(self.docker("ps","-aq","--filter","label=com.docker.compose.project=switchboard-addon-"+name),"")
-            self.assertEqual(json.loads((root/"postgres-recovery.json").read_text())["phase"],"offline-ready")
+            self.assertEqual(json.loads((root/"lifecycle/postgres-recovery.json").read_text())["phase"],"offline-ready")
             self.assertEqual((effects/"counter").read_text(),"effect\n")
             self.cli("addon","resume-restore",name,"--yes")
-            self.assertFalse((root/"postgres-recovery.json").exists())
+            self.assertFalse((root/"lifecycle/postgres-recovery.json").exists())
             print("PASS offline restore and explicit resume",flush=True)
             # Repeat the external claim to prove the restored gate is not transient.
             for _ in range(3):
                 self.assertTrue(self.raw(target,records["claim_job"])["error"])
                 time.sleep(1)
-            self.assertTrue(self.raw(target,records["complete_job"],{"id":active,"retry_count":0})["error"])
-            self.assertEqual(self.svc(name,"tasksworker","node","executor-control.js","status"),"Local executor: disabled")
+            self.assertIn("Local executor: disabled",self.svc(name,"tasksworker","node","executor-control.js","status"))
             self.assertEqual(self.call(target,records["get_job"],{"id":queued})["job"]["state"],"created")
             self.assertIsNotNone(self.call(target,records["get_job"],{"id":active})["job"])
             self.assertEqual((effects/"counter").read_text(),"effect\n")
-            self.assertEqual(self.svc(name,"tasksworker","node","executor-control.js","status"),"Local executor: disabled")
+            self.assertIn("Local executor: disabled",self.svc(name,"tasksworker","node","executor-control.js","status"))
             self.assertEqual(self.svc(name,"tasksworker","sh","-c","find /artifacts -name metadata.json | wc -l"),"0")
             self.svc(name,"tasksworker","test","-f","/codex/enable-executor")
             print("PASS failed update, real snapshot restore, ignored historical opt-in and external claim fence",flush=True)
@@ -399,21 +409,20 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.assertTrue((recovery/"postgres.dump").is_file())
             self.assertTrue((recovery/"postgres.json").is_file())
             self.assertEqual(json.loads((root/"postgres-allocation.json").read_text())["stage"],"ready")
-            self.assertTrue((root/"postgres-recovery.json").is_file())
+            self.assertTrue((root/"lifecycle/postgres-recovery.json").is_file())
             for action in ("start","restart"):
                 self.cli("addon",action,name,expected_error="PostgreSQL recovery required")
                 self.assertEqual(self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+name),"")
             self.cli("addon","recover-update",name,"--prepare-only")
-            self.assertTrue((root/"postgres-recovery.json").is_file())
+            self.assertTrue((root/"lifecycle/postgres-recovery.json").is_file())
             self.assertEqual(self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+name),"")
             self.assertEqual((effects/"counter").read_text(),"effect\n")
             # Only the explicit operator recovery call can start the services.
             self.cli("addon","recover-update",name,"--yes")
-            self.assertFalse((root/"postgres-recovery.json").exists())
+            self.assertFalse((root/"lifecycle/postgres-recovery.json").exists())
             self.assertTrue(self.raw(target,records["claim_job"])["error"])
-            self.assertTrue(self.raw(target,records["complete_job"],old_attempt)["error"])
-            self.assertEqual(self.svc(name,"tasksworker","node","executor-control.js","status"),"Local executor: disabled")
-            self.assertEqual(self.svc(name,"tasksworker","node","executor-control.js","status"),"Local executor: disabled")
+            self.assertIn("Local executor: disabled",self.svc(name,"tasksworker","node","executor-control.js","status"))
+            self.assertIn("Local executor: disabled",self.svc(name,"tasksworker","node","executor-control.js","status"))
             print("PASS interrupted restore after mutation, retained material and recovery fence",flush=True)
             # Native expiry/retry while claims are disabled. Only then approve
             # an operator reconciliation claim, never replay the external effect.
