@@ -47,7 +47,12 @@ export async function runCodex({job,deadline,signal,binary='codex',home,artifact
   };
   if(typeof data.instructions!=='string'||!data.instructions.trim())return finish('failed','Missing data.instructions');
   if(signal.aborted||deadline<=Date.now())return finish('failed','Cancelled before runtime launch');
-  const args=['--ask-for-approval','never','-c','mcp_servers.switchboard.default_tools_approval_mode="approve"','exec','--sandbox','read-only','--skip-git-repo-check','--json','--output-last-message',final,'--output-schema',schema,'--cd','/tmp'];
+  // Opt-in PoC only. Keep the default read-only runtime unchanged.
+  const fileArtifacts=data.file_artifacts===true;
+  const cwd=fileArtifacts?join(dir,'workspace'):'/tmp';
+  if(fileArtifacts)mkdirSync(cwd,{mode:0o700});
+  const args=['--ask-for-approval','never','-c','mcp_servers.switchboard.default_tools_approval_mode="approve"','exec','--sandbox',fileArtifacts?'workspace-write':'read-only','--skip-git-repo-check','--json','--output-last-message',final,'--output-schema',schema,'--cd',cwd];
+  if(fileArtifacts)args.unshift('-c','sandbox_workspace_write.writable_roots=[]','-c','sandbox_workspace_write.exclude_slash_tmp=true','-c','sandbox_workspace_write.exclude_tmpdir_env_var=true','-c','sandbox_workspace_write.network_access=false');
   // Optional per-job MCP allowlist; never accept arbitrary CLI overrides.
   if(data.enabled_tools!==undefined){
     const tools=data.enabled_tools;
@@ -58,7 +63,7 @@ export async function runCodex({job,deadline,signal,binary='codex',home,artifact
   args.push('-');
   const prompt=data.instructions+'\n\nExecution contract: report succeeded only after every required action and verification is complete; otherwise report failed and describe the blocker. Return the requested status/summary JSON. For Switchboard tool calls supporting _task_id, use '+job.id.replaceAll('-','')+'.';
   // Only fixed CLI options and the validated tool allowlist; no shell command.
-  const child=spawn(binary,args,{cwd:'/tmp',env:{PATH:process.env.PATH,HOME:process.env.HOME,CODEX_HOME:home,LANG:'C.UTF-8'},stdio:['pipe','pipe','pipe'],detached:true});
+  const child=spawn(binary,args,{cwd,env:{PATH:process.env.PATH,HOME:process.env.HOME,CODEX_HOME:home,LANG:'C.UTF-8'},stdio:['pipe','pipe','pipe'],detached:true});
   let killTimer:NodeJS.Timeout|undefined,timeout:NodeJS.Timeout,logBytes=0,line='';
   const kill=(sig:NodeJS.Signals)=>{if(child.pid)try{process.kill(-child.pid,sig);}catch(e){if(errorCode(e)!=='ESRCH')throw e;}};
   const stop=(why:string)=>{
