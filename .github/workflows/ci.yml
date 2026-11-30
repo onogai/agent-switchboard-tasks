@@ -26,70 +26,8 @@ jobs:
           sha256sum -c /tmp/tasks-build.sha256
           npm test | tee /tmp/tasks-unit.log
           grep -Eq '^# pass ([89]|[1-9][0-9]+)$' /tmp/tasks-unit.log
-          grep -q '^# fail 0 /tmp/tasks-unit.log
-          bash -n tests/standalone.sh && bash -n tests/run-vm-suite.sh && bash -n recover.sh && sh -n worker-entry.sh
-          python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("tests/core-e2e.py").read_text())'
-  standalone:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    env:
-      TASKS_DISPOSABLE_DOCKER: '1'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Exercise restricted checkout modes (umask 077 equivalent)
-        run: git ls-files -z | xargs -0 chmod go-rwx
-      - run: bash tests/standalone.sh </dev/null
-  lockfile:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22.16.0'
-      - name: Require committed lock and clean installs
-        run: |
-          git ls-files --error-unmatch package-lock.json
-          npm ci --include=dev --no-audit --no-fund
-          npm ci --omit=dev --no-audit --no-fund
-          test ! -d node_modules/typescript
-          git diff --exit-code -- package-lock.json
- /tmp/tasks-unit.log
-          grep -q '^# skipped 0 /tmp/tasks-unit.log
-          bash -n tests/standalone.sh && bash -n tests/run-vm-suite.sh && bash -n recover.sh && sh -n worker-entry.sh
-          python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("tests/core-e2e.py").read_text())'
-  standalone:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    env:
-      TASKS_DISPOSABLE_DOCKER: '1'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Exercise restricted checkout modes (umask 077 equivalent)
-        run: git ls-files -z | xargs -0 chmod go-rwx
-      - run: bash tests/standalone.sh </dev/null
-  lockfile:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22.16.0'
-      - name: Require committed lock and clean installs
-        run: |
-          git ls-files --error-unmatch package-lock.json
-          npm ci --include=dev --no-audit --no-fund
-          npm ci --omit=dev --no-audit --no-fund
-          test ! -d node_modules/typescript
-          git diff --exit-code -- package-lock.json
- /tmp/tasks-unit.log
+          grep -q '^# fail 0$' /tmp/tasks-unit.log
+          grep -q '^# skipped 0$' /tmp/tasks-unit.log
           bash -n tests/standalone.sh && bash -n tests/run-vm-suite.sh && bash -n recover.sh && sh -n worker-entry.sh
           python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("tests/core-e2e.py").read_text())'
   standalone:
