@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {buildCodexToolOverrides} from '../codex-tool-overrides.js';
+import {buildCodexToolOverrides,verifyNativeAppPolicy} from '../codex-tool-overrides.js';
 
 const app='apps.connector_947e0d954944416db111db556030eea6';
 test('legacy jobs keep MCP defaults and disable native apps',()=>{
@@ -26,4 +26,37 @@ test('calendar-only job does not expose Switchboard tools',()=>{
 test('invalid or unsupported app requests fail closed',()=>{
   for(const value of [null,'foo',[1],['bad=1'],['codex_apps.google_calendar.create_event'],['codex_apps.github.search'],['codex_apps.google_calendar.search_events.extra']])
     assert.throws(()=>buildCodexToolOverrides(value));
+});
+
+const calendarId='connector_947e0d954944416db111db556030eea6';
+const search='codex_apps.google_calendar.search_events';
+const effective=()=>({features:{apps:true},apps:{
+  _default:{enabled:false},
+  [calendarId]:{enabled:true,destructive_enabled:false,default_tools_enabled:false,tools:{search_events:{enabled:true}}}
+}});
+test('effective merged configuration accepts only the requested native tools',()=>{
+  verifyNativeAppPolicy(effective(),buildCodexToolOverrides([search]));
+  const config=effective();
+  Object.assign(config.apps,{other_app:{enabled:false}});
+  Object.assign(config.apps[calendarId].tools,{update_event:{enabled:false},'Create event':{approval_mode:'prompt'}});
+  verifyNativeAppPolicy(config,buildCodexToolOverrides([search]));
+});
+test('conflicting explicitly enabled Apps or raw/title tool grants are rejected',()=>{
+  for(const name of ['update_event','Create event','read_event']){
+    const config=effective();
+    Object.assign(config.apps[calendarId].tools,{[name]:{enabled:true}});
+    assert.throws(()=>verifyNativeAppPolicy(config,buildCodexToolOverrides([search])),/Conflicting Calendar tool/);
+  }
+  for(const app of [{enabled:true},{}]){
+    const config=effective();Object.assign(config.apps,{github:app});
+    assert.throws(()=>verifyNativeAppPolicy(config,buildCodexToolOverrides([search])),/Conflicting native App/);
+  }
+});
+test('missing or unsafe effective policy fails closed',()=>{
+  for(const config of [null,{}, {...effective(),features:{apps:false}},
+    {...effective(),apps:{_default:{enabled:true}}},
+    {...effective(),apps:{_default:{enabled:false}}},
+    {...effective(),apps:{...effective().apps,[calendarId]:{...effective().apps[calendarId],default_tools_enabled:true}}},
+    {...effective(),apps:{...effective().apps,[calendarId]:{...effective().apps[calendarId],tools:{}}}}
+  ])assert.throws(()=>verifyNativeAppPolicy(config,buildCodexToolOverrides([search])));
 });
