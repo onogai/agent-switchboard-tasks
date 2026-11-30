@@ -155,6 +155,8 @@ wait_executor "$(dc ps -q tasksexecutor)"
 sleep 5
 dc exec -T tasksexecutor node executor-control.mjs status | grep 'disabled'
 dc exec -T tasks node outage-job-smoke.mjs recover "$job"
+dc exec -T tasks node queue-control.mjs status | grep 'enabled'
+dc exec -T tasksrunner test -f /tmp/switchboard-tasks-runner-enabled
 echo 'PASS executor crash/restart after heartbeat ambiguity with queue and runner enabled'
 test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
 dc exec -T tasksrunner node auth.mjs disable

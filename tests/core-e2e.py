@@ -46,11 +46,17 @@ class TasksE2E(harness.RealPostgresRegistryTests):
         trace_dir=self.base/"snapshot-diagnostics"
         trace_dir.mkdir(mode=0o700)
         (trace_dir/"sitecustomize.py").write_text("""
-import sys
+import sys,os
 from pathlib import Path
 def trace(frame,event,arg):
     if event == "call":
-        return trace if Path(frame.f_code.co_filename).name in {"addon_state_snapshot.py","addon_cli.py"} else None
+        return trace if Path(frame.f_code.co_filename).name in {"addon_state_snapshot.py","addon_cli.py","postgres_backup.py"} else None
+    if (event == "return" and os.environ.get("TASKS_TEST_INTERRUPT_AFTER_RESTORE") == "1"
+            and Path(frame.f_code.co_filename).name == "postgres_backup.py"
+            and frame.f_code.co_name == "finish_restore"
+            and frame.f_locals["j"].get("stage") == "ready"):
+        print("Restore diagnostic: interrupted after database and local state mutation",file=sys.stderr,flush=True)
+        os._exit(79)
     if event == "exception":
         kind,error,_ = arg
         if kind.__name__ == "StateSnapshotError":
@@ -62,13 +68,16 @@ sys.settrace(trace)
 """)
         self.snapshot_trace_dir=trace_dir
 
-    def cli(self, *args, expected_error=None):
+    def cli(self, *args, expected_error=None, expected_status=None, interrupt_after_restore=False):
         # The parent harness intentionally suppresses all stderr on failure.
         # Capture local fixture diagnostics before its automatic teardown.
         print("Core CLI:", " ".join(args[:2]), flush=True)
         env=self.env.copy()
         if args[:2] in {("addon","update"),("addon","restore-state")}:
             env["PYTHONPATH"]=str(self.snapshot_trace_dir)+os.pathsep+env.get("PYTHONPATH","")
+        if interrupt_after_restore:
+            assert args[:2] == ("addon","restore-state")
+            env["TASKS_TEST_INTERRUPT_AFTER_RESTORE"]="1"
         result = subprocess.run(("./switchboard", *args), cwd=self.checkout,
                                 env=env, text=True, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, timeout=900)
@@ -103,6 +112,7 @@ sys.settrace(trace)
                 if line.startswith(("Snapshot diagnostic:","Candidate diagnostic:")):
                     print(line,flush=True)
             if expected_error is not None:
+                if expected_status is not None: self.assertEqual(result.returncode,expected_status)
                 self.assertIn(expected_error,diagnostic)
                 return diagnostic
             self.fail("Core CLI failed (exit %s)" % result.returncode)
@@ -293,6 +303,44 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.assertEqual(self.svc(name,"tasksrunner","sh","-c","find /artifacts -name metadata.json | wc -l"),"0")
             self.svc(name,"tasksrunner","test","-f","/codex/enable-executor")
             print("PASS failed update, real snapshot restore, ignored historical opt-in and external claim fence",flush=True)
+            # Exercise abrupt CLI death after real DB and local-state mutation
+            # and before Compose recreation, retaining the real Core fence.
+            # This tests the current accepted Core's recovery boundary; it is
+            # not evidence of the proposed restore-without-start feature.
+            self.cli("addon","stop",name)
+            marker_file=root/"state"/"artifacts"/"post-snapshot-fixture"
+            marker_file.write_text("post snapshot state")
+            old_recovery=set(root.glob(".postgres-recovery-*"))
+            old_local=set(root.glob(".failed-state-*"))
+            self.cli("addon","restore-state",name,snapshot,"--yes",
+                     expected_error="Restore diagnostic: interrupted after database and local state mutation",
+                     expected_status=79,interrupt_after_restore=True)
+            self.assertFalse(marker_file.exists())
+            retained_local=set(root.glob(".failed-state-*"))-old_local
+            retained_db=set(root.glob(".postgres-recovery-*"))-old_recovery
+            self.assertEqual(len(retained_local),1)
+            self.assertEqual(len(retained_db),1)
+            self.assertEqual((retained_local.pop()/"artifacts"/marker_file.name).read_text(),"post snapshot state")
+            recovery=retained_db.pop()
+            self.assertTrue((recovery/"postgres.dump").is_file())
+            self.assertTrue((recovery/"postgres.json").is_file())
+            self.assertEqual(json.loads((root/"postgres-allocation.json").read_text())["stage"],"ready")
+            self.assertTrue((root/"postgres-recovery.json").is_file())
+            for action in ("start","restart"):
+                self.cli("addon",action,name,expected_error="PostgreSQL recovery required")
+                self.assertEqual(self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+name),"")
+            self.cli("addon","recover-update",name,"--prepare-only")
+            self.assertTrue((root/"postgres-recovery.json").is_file())
+            self.assertEqual(self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+name),"")
+            self.assertEqual((effects/"counter").read_text(),"effect\n")
+            # Only the explicit operator recovery call can start the services.
+            self.cli("addon","recover-update",name,"--yes")
+            self.assertFalse((root/"postgres-recovery.json").exists())
+            self.assertTrue(self.raw(target,records["claim_job"])["error"])
+            self.assertTrue(self.raw(target,records["complete_job"],old_attempt)["error"])
+            self.assertEqual(self.svc(name,"tasksexecutor","node","executor-control.mjs","status"),"Local executor: disabled")
+            self.svc(name,"tasksexecutor","node","runner-gate-smoke.mjs")
+            print("PASS interrupted restore after mutation, retained material and recovery fence",flush=True)
             # Native expiry/retry while claims are disabled. Only then approve
             # an operator reconciliation claim, never replay the external effect.
             for _ in range(240):
