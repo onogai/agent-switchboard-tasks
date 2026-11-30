@@ -33,7 +33,8 @@ export const responses = {
   complete_job:z.object({affected:z.number()}).passthrough(),
   fail_job:z.object({affected:z.number()}).passthrough(),
   get_job:z.object({job:storedJob.nullable()}),
-  list_jobs:z.object({jobs:z.array(z.object({id:z.string().uuid(),task_id:z.string().nullable(),state:z.string(),retry_count:z.number().int().nonnegative(),created_on:z.string(),started_on:z.string().nullable(),completed_on:z.string().nullable()})),next_offset:z.number().int().nonnegative().nullable()})
+  list_jobs:z.object({jobs:z.array(z.object({id:z.string().uuid(),task_id:z.string().nullable(),state:z.string(),retry_count:z.number().int().nonnegative(),created_on:z.string(),started_on:z.string().nullable(),completed_on:z.string().nullable()})),next_offset:z.number().int().nonnegative().nullable()}),
+  get_job_artifact:z.object({job_id:z.string().uuid(),attempt:z.number().int().nonnegative(),artifact:z.enum(['events','stderr','final','metadata','session']),text:z.string(),total_lines:z.number().int().nonnegative(),next_offset:z.number().int().nonnegative().nullable(),next_line_byte_offset:z.number().int().nonnegative().nullable()})
 };
 export type ToolName = keyof typeof responses;
 export type ToolResponse<N extends ToolName> = z.infer<(typeof responses)[N]>;

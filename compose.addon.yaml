@@ -27,6 +27,18 @@ services:
         source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/workertoken"
         target: /run/secrets/workertoken
         read_only: true
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/artifacts"
+        target: /artifacts
+        read_only: true
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/codexhome/sessions"
+        target: /codex-sessions
+        read_only: true
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/codexhome/archived_sessions"
+        target: /codex-archived-sessions
+        read_only: true
     networks:
       addons:
         aliases: ["addon-${SWITCHBOARD_ADDON_INSTANCE}"]

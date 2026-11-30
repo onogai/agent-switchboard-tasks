@@ -9,6 +9,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 import {databaseConfig,safeError,QueueError} from './db-config.js';
 import {queueGate,enabled,disable} from './runtime-gate.js';
+import {artifactShape,getJobArtifact} from './job-artifacts.js';
 
 function secret(name:string) {
   const value = readFileSync(requiredEnv(name), 'utf8').trim();
@@ -115,6 +116,7 @@ function createServer() {
     `,[queue,a.task_id??null,a.state??null,a.created_from??null,a.created_to??null,a.limit+1,a.offset]);
     return {jobs:rows.slice(0,a.limit),next_offset:rows.length>a.limit?a.offset+a.limit:null};
   });
+  tool('get_job_artifact','Read a Job attempt artifact or native Codex session history. Paginate by line and line_byte_offset.',artifactShape,true,a=>getJobArtifact(a,async id=>!!await boss.getJobById(queue,id)));
   return s;
 }
 const app=express();
