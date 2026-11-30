@@ -10,7 +10,7 @@ async function call<N extends ToolName>(name:N,args:Payload={}){const r=await c.
 try{
   let firstId='';
   for(const suffix of ['first invocation','second invocation']){
-    const {id}=await call('create_job',{data:{task_id:'synthetic-executor-test',instructions:'synthetic executor test '+suffix},retry_limit:0,heartbeat_seconds:15,expire_in_seconds:90});
+    const {id}=await call('create_job',{data:{task_id:'synthetic-executor-test',instructions:'synthetic executor test '+suffix,enabled_tools:['telegram_send','codex_apps.google_calendar.'+(suffix==='first invocation'?'search_events':'list_calendars')]},retry_limit:0,heartbeat_seconds:15,expire_in_seconds:90});
     let job;
     for(let i=0;i<45;i++){job=(await call('get_job',{id})).job;if(job&&['completed','failed'].includes(job.state))break;await sleep(1000);}
     assert(job);
