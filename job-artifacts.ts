@@ -1,6 +1,5 @@
 import {closeSync,constants,createReadStream,fstatSync,openSync,readdirSync,readSync} from 'node:fs';
 import {join} from 'node:path';
-import {createInterface} from 'node:readline';
 import {createZstdDecompress} from 'node:zlib';
 import {z} from 'zod';
 import {errorCode} from './contracts.js';
@@ -43,8 +42,9 @@ function childDirs(fd:number,pattern:RegExp){
 }
 async function* chunks(fd:number,compressed=false):AsyncGenerator<Buffer>{
   const size=fstatSync(fd).size;
-  if(size===0)return;
-  const source=createReadStream('',{fd,autoClose:false,start:0,end:size-1});
+  if(size===0){closeSync(fd);return;}
+  // Transfer ownership to the stream (including cancellation/error).
+  const source=createReadStream('',{fd,start:0,end:size-1});
   const stream=compressed?source.compose(createZstdDecompress()):source;
   try{for await(const chunk of stream)yield Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);}
   finally{stream.destroy();source.destroy();}
@@ -112,23 +112,22 @@ async function sessionId(attempt:number){
   const events=optional(()=>regular(at(attempt,names.events)));
   if(events===undefined)return null;
   try{
-    // Runner event log is bounded to 8 MiB. The first thread.started identifies
-    // this invocation even if it was interrupted before metadata was written.
-    const input=createReadStream('',{fd:events,autoClose:false});
-    const lines=createInterface({input,crlfDelay:Infinity});
-    try{
-      for await(const line of lines){
-        try{
-          const event=JSON.parse(line);
-          if(event?.type==='thread.started'&&typeof event.thread_id==='string'&&uuid.test(event.thread_id))return event.thread_id;
-        }catch{/* partial/non-JSON CLI output */}
-      }
-    }finally{lines.close();input.destroy();}
+    // The existing runner caps its event log at 8 MiB.
+    const size=Math.min(fstatSync(events).size,8*1024*1024);
+    const buf=Buffer.alloc(size);
+    let pos=0;while(pos<size){const n=readSync(events,buf,pos,size-pos,pos);if(!n)break;pos+=n;}
+    for(const line of buf.subarray(0,pos).toString('utf8').split('\n')){
+      try{
+        const event=JSON.parse(line);
+        if(event?.type==='thread.started'&&typeof event.thread_id==='string'&&uuid.test(event.thread_id))return event.thread_id;
+      }catch{/* partial/non-JSON CLI output */}
+    }
     return null;
   }finally{closeSync(events);}
 }
 type Rollout={fd:number,compressed:boolean};
 function rollout(id:string,r:Roots):Rollout{
+  if(!uuid.test(id))fail('Invalid recorded session ID');
   // Codex 0.172.0: sessions/YYYY/MM/DD/rollout-<timestamp>-<id>.jsonl;
   // archived_sessions is flat. A revert may add _<rollout UUID> before .jsonl.
   const pattern=new RegExp('^rollout-\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-'+id+'(?:_[0-9a-f-]{36})?\\.jsonl(?:\\.zst)?$','i');
@@ -167,7 +166,7 @@ export async function getJobArtifact(input:Request,jobExists:(id:string)=>Promis
   try{
     const job=optional(()=>dir(at(root,id)));
     if(job===undefined){
-      if(await jobExists(id))fail('No recorded execution attempt for Job');
+      if(await jobExists(id))fail(a.attempt===undefined?'No recorded execution attempt for Job':'Unknown execution attempt');
       fail('Unknown Job');
     }
     try{
@@ -188,8 +187,7 @@ export async function getJobArtifact(input:Request,jobExists:(id:string)=>Promis
           if(fd===undefined)fail('Artifact missing for attempt');
           file={fd:fd!,compressed:false};
         }
-        try{return {job_id:id,attempt:selected,artifact:a.artifact,...await page(file.fd,a,file.compressed)};}
-        finally{closeSync(file.fd);}
+        return {job_id:id,attempt:selected,artifact:a.artifact,...await page(file.fd,a,file.compressed)};
       }finally{closeSync(attempt);}
     }finally{closeSync(job!);}
   }catch(e){
