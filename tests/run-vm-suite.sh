@@ -5,7 +5,7 @@ umask 077
 mode="${1:---full}"
 [[ "$#" -le 1 && ( "$mode" == --full || "$mode" == --smoke ) ]] || { echo "Usage: $0 [--full|--smoke]" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CORE_PIN="f6100e77b4aa8043a9870ed0662d0971cff13f1d"
+CORE_PIN="ef7bd6514dc4d945c46f1d9864fb88ec929ba641"
 : "${TASKS_EXPECTED_SHA:?Set TASKS_EXPECTED_SHA to the exact Tasks test commit}"
 : "${TASKS_LOG_DIR:?Set TASKS_LOG_DIR to a new directory outside both checkouts}"
 CORE=""
@@ -121,7 +121,7 @@ elif empty_daemon; then
       echo "core-e2e-$i BLOCKED: residual Docker resources" | tee -a "$LOG/results.log"; fail=1; break
     fi
     stage "core-e2e-$i" python3 -B "$ROOT/tests/core-e2e.py"
-    for expected in 'PASS managed artifact update' 'PASS fresh managed automatic startup and persistent pause' 'PASS independent allocations, Registry routing and denied cross-DB access' 'PASS ordinary managed update preserves operator pauses and data' 'Ran 1 test'; do
+    for expected in 'PASS whole-installation cold snapshot/restore round-trip' 'PASS coordinated old Core/Tasks to new Tasks then Core: portable' 'PASS coordinated old Core/Tasks to new Tasks then Core: production' 'PASS managed artifact update' 'PASS fresh managed automatic startup and persistent pause' 'PASS independent allocations, Registry routing and denied cross-DB access' 'PASS ordinary managed update preserves operator pauses and data' 'Ran 1 test'; do
       if ! grep -Fq "$expected" "$LOG/core-e2e-$i.log"; then echo "Missing core-e2e-$i evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
     done
   done

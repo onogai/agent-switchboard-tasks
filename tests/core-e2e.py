@@ -8,11 +8,14 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 import tarfile
 import unittest
 
-PIN = "f6100e77b4aa8043a9870ed0662d0971cff13f1d"
+PIN = "ef7bd6514dc4d945c46f1d9864fb88ec929ba641"
+OLD_CORE = "08cec00c332e8b838a17df11d6bef12e4be4f71d"
+OLD_TASKS = "66f748fd7df1733ff7f4cde2959380a55747a9c2"
 ROOT = Path(__file__).resolve().parents[1]
 CORE = Path(os.environ["TASKS_CORE_CHECKOUT"]).resolve()
 if os.environ.get("TASKS_DISPOSABLE_DOCKER") != "1" or os.getuid() == 0:
@@ -32,7 +35,16 @@ import test_postgres_registry_docker as harness
 class TasksE2E(harness.RealPostgresRegistryTests):
     def setUp(self):
         super().setUp()
-        self.fixture_revision("HEAD")
+        # Start from the deployed pre-simplification contracts, not two fresh candidates.
+        shutil.rmtree(self.checkout)
+        self.checkout.mkdir(mode=0o700)
+        self.core_revision(OLD_CORE)
+        self.fixture_revision(OLD_TASKS)
+
+    def core_revision(self, ref):
+        archive = subprocess.check_output(["git", "-C", str(CORE), "archive", ref])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(self.checkout, filter="data")
 
     def fixture_revision(self, ref):
         self.run_command("git", "-C", str(self.fixture), "rm", "-r", ".")
@@ -151,6 +163,29 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.assertIn("Local executor: disabled",self.svc(name,"tasksworker","node","executor-control.js","status"))
             print("PASS installation, restart, preserved identity and Worker gate:",target,name,flush=True)
         self.assertNotEqual(records_by_target["portable"][2][0],records_by_target["production"][2][0])
+        # Supported cutover order: remove Tasks lifecycle mount using the old
+        # installer first, then replace Core. Keep both execution gates paused.
+        self.fixture_revision("HEAD")
+        for target,(name,records,ident,marker,job) in records_by_target.items():
+            self.cli("addon","update",name)
+            self.assertEqual(self.identity(name),ident)
+            self.svc(name,"tasks","test","!","-e","/lifecycle")
+            self.svc(name,"tasksworker","test","!","-e","/lifecycle")
+        for path in git(CORE,"diff","--name-only","--diff-filter=D",OLD_CORE,PIN).splitlines():
+            (self.checkout/path).unlink(missing_ok=True)
+        self.core_revision(PIN)
+        for target,(name,records,ident,marker,job) in records_by_target.items():
+            self.compose(target,"up","-d","--build")
+            self.wait_registry(target)
+            self.assertEqual(self.identity(name),ident)
+            self.assertEqual(self.call(target,records["get_task"],{"key":marker})["task"]["key"],marker)
+            self.assertEqual(self.call(target,records["get_job"],{"id":job})["job"]["state"],"completed")
+            self.assertTrue(self.raw(target,records["claim_job"])["error"])
+            self.assertIn("Local executor: disabled",self.svc(name,"tasksworker","node","executor-control.js","status"))
+            after={t["upstream_name"]:t for t in self.tools(target,name)}
+            self.assertEqual({k:(v["id"],v["grants"]) for k,v in after.items()},
+                             {k:(v["id"],["interactive"]) for k,v in records.items()})
+            print("PASS coordinated old Core/Tasks to new Tasks then Core:",target,flush=True)
         # A second instance on the same network must not access the first DB.
         target="portable"
         peer="pgfixturepeer"
@@ -220,6 +255,26 @@ print('RESULT='+json.dumps(asyncio.run(run())))
                 print("PASS ordinary managed update preserves operator pauses and data",target,flush=True)
                 if target=="portable":
                     self.assertTrue(self.raw(target,peer_records["get_job_artifact"],args)["error"])
+            # One genuine whole-installation round-trip, not a recovery matrix.
+            self.cli("snapshot")
+            name,records,ident,marker,job=records_by_target["production"]
+            added="after-snapshot-fixture"
+            self.call("production",records["upsert_task"],{"key":added,"cron":"0 0 1 1 *","data":{"marker":added}})
+            self.assertIsNotNone(self.call("production",records["get_task"],{"key":added})["task"])
+            self.cli("restore","--yes")
+            for target,(name,records,ident,marker,job) in records_by_target.items():
+                self.wait_registry(target)
+                self.assertEqual(self.identity(name),ident)
+                self.assertEqual(self.call(target,records["get_task"],{"key":marker})["task"]["key"],marker)
+                self.assertEqual(self.call(target,records["get_job"],{"id":job})["job"]["state"],"completed")
+                self.assertTrue(self.raw(target,records["claim_job"])["error"])
+                self.assertIn("Local executor: disabled",self.svc(name,"tasksworker","node","executor-control.js","status"))
+                self.assertTrue(self.raw(target,records["list_tasks"],profile="unattended")["denied"])
+                self.assertTrue(self.call(target,records["get_job_artifact"],{"job_id":job,"artifact":"events"})["text"])
+                self.assertEqual({k:(v["id"],v["grants"]) for k,v in {t["upstream_name"]:t for t in self.tools(target,name)}.items()},
+                                 {k:(v["id"],["interactive"]) for k,v in records.items()})
+            self.assertIsNone(self.call("production",records_by_target["production"][1]["get_task"],{"key":added})["task"])
+            print("PASS whole-installation cold snapshot/restore round-trip",flush=True)
         finally:
             root=self.checkout/"addons"/peer
             if (root/"installation.json").is_file():
