@@ -2,12 +2,17 @@
 # Run ONLY in the dedicated Lima test VM. Never against production Docker.
 set -euo pipefail
 umask 077
+mode="${1:---full}"
+[[ "$#" -le 1 && ( "$mode" == --full || "$mode" == --smoke ) ]] || { echo "Usage: $0 [--full|--smoke]" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORE_PIN="90c7fa297ee459ba936a2a1c84194841b3cc43db"
-: "${TASKS_CORE_CHECKOUT:?Set TASKS_CORE_CHECKOUT to the clean accepted Core checkout}"
 : "${TASKS_EXPECTED_SHA:?Set TASKS_EXPECTED_SHA to the exact Tasks test commit}"
 : "${TASKS_LOG_DIR:?Set TASKS_LOG_DIR to a new directory outside both checkouts}"
-CORE="$(cd "$TASKS_CORE_CHECKOUT" && pwd)"
+CORE=""
+if [[ "$mode" == --full ]]; then
+  : "${TASKS_CORE_CHECKOUT:?Set TASKS_CORE_CHECKOUT to the clean accepted Core checkout}"
+  CORE="$(cd "$TASKS_CORE_CHECKOUT" && pwd)"
+fi
 [[ "${TASKS_DISPOSABLE_DOCKER:-}" == 1 ]] || { echo 'Explicit disposable opt-in required'; exit 2; }
 [[ "$(hostname -s)" == lima-switchboard-test ]] || { echo 'Refusing host other than lima-switchboard-test'; exit 2; }
 [[ "$(id -u)" != 0 && "$(id -g)" != 0 && "$(uname -m)" == aarch64 ]] || { echo 'Requires non-root ARM64 Linux'; exit 2; }
@@ -18,12 +23,18 @@ endpoint="$(docker context inspect "$(docker context show)" --format '{{.Endpoin
 case "$(docker info --format '{{.Architecture}}')" in aarch64|arm64) ;; *) echo 'Docker daemon is not ARM64'; exit 2;; esac
 unset DOCKER_DEFAULT_PLATFORM
 [[ "$(git -C "$ROOT" rev-parse HEAD)" == "$TASKS_EXPECTED_SHA" && -z "$(git -C "$ROOT" status --porcelain)" ]] || { echo 'Tasks revision/cleanliness mismatch'; exit 2; }
-[[ "$(git -C "$CORE" rev-parse HEAD)" == "$CORE_PIN" && -z "$(git -C "$CORE" status --porcelain)" ]] || { echo 'Core revision/cleanliness mismatch'; exit 2; }
+if [[ "$mode" == --full ]]; then
+  [[ "$(git -C "$CORE" rev-parse HEAD)" == "$CORE_PIN" && -z "$(git -C "$CORE" status --porcelain)" ]] || { echo 'Core revision/cleanliness mismatch'; exit 2; }
+fi
 [[ "$TASKS_LOG_DIR" == /* && ! -e "$TASKS_LOG_DIR" ]] || { echo 'Use a fresh absolute log directory outside both checkouts'; exit 2; }
-case "$TASKS_LOG_DIR/" in "$ROOT/"*|"$CORE/"*) echo 'Log directory must be outside checkouts'; exit 2;; esac
+case "$TASKS_LOG_DIR/" in "$ROOT/"*) echo 'Log directory must be outside checkout'; exit 2;; esac
+if [[ "$mode" == --full ]]; then
+  case "$TASKS_LOG_DIR/" in "$CORE/"*) echo 'Log directory must be outside Core checkout'; exit 2;; esac
+fi
 mkdir -m 700 "$TASKS_LOG_DIR"
 LOG="$TASKS_LOG_DIR"
-export TASKS_CORE_CHECKOUT="$CORE" PYTHONDONTWRITEBYTECODE=1
+export PYTHONDONTWRITEBYTECODE=1
+if [[ "$mode" == --full ]]; then export TASKS_CORE_CHECKOUT="$CORE"; fi
 baseline_networks="$(docker network ls --format '{{.ID}} {{.Name}}' | sort)"
 empty_daemon(){
   local containers volumes networks
@@ -33,7 +44,8 @@ empty_daemon(){
   [[ -z "$containers" && -z "$volumes" && "$networks" == "$baseline_networks" && "$networks" != *agent-switchboard_default* ]]
 }
 {
-  echo "Tasks SHA: $TASKS_EXPECTED_SHA"; echo "Core SHA: $CORE_PIN"
+  echo "Mode: $mode"; echo "Tasks SHA: $TASKS_EXPECTED_SHA"
+  if [[ "$mode" == --full ]]; then echo "Core SHA: $CORE_PIN"; fi
   uname -m; python3 --version; docker version --format 'Docker {{.Server.Version}} {{.Server.Arch}}'; docker compose version
   echo 'Initial Docker inventory (names only):'
   docker ps -a --format '{{.Names}}'; docker volume ls -q; docker network ls --format '{{.Name}}'
@@ -70,11 +82,40 @@ stage unit unit
 if ! grep -Eq '^# pass ([89]|[1-9][0-9]+)$' "$LOG/unit.log" || ! grep -q '^# skipped 0$' "$LOG/unit.log"; then
   echo 'unit mandatory test count/skip check failed' | tee -a "$LOG/results.log"; fail=1
 fi
-stage standalone bash "$ROOT/tests/standalone.sh"
-for expected in 'PASS dedicated Worker credential and isolated secret mounts' 'PASS exact approved MCP catalog' 'PASS list_jobs scheduled and standalone discovery' 'PASS existing Worker artifacts and fresh/resumed native session via MCP' 'PASS ephemeral Codex helper outside persistent state' 'PASS compiled production images exclude test and development files' 'PASS restricted-role authentication failure' 'PASS standalone startup' 'PASS automatic Queue startup' 'PASS automatic Worker readiness' 'PASS real lost claim_job acknowledgement' 'PASS real lost complete_job acknowledgement' 'PASS real lost fail_job acknowledgement' 'PASS real pg-boss 12.0.0 -> 12.40.0 schema 26 -> 48' 'PASS cross-database denial' 'PASS shutdown during committed claim never launches Runner' 'PASS graceful Worker stop/restart during execution without recovery marker' 'PASS heartbeat loss cancels Runner; native retry and unrelated job resume automatically' 'PASS settlement DB backend disconnected before commit'; do
+stage standalone bash "$ROOT/tests/standalone.sh" "$mode"
+expected_standalone=(
+  'PASS dedicated Worker credential and isolated secret mounts'
+  'PASS exact approved MCP catalog'
+  'PASS list_jobs scheduled and standalone discovery'
+  'PASS existing Worker artifacts and fresh/resumed native session via MCP'
+  'PASS ephemeral Codex helper outside persistent state'
+  'PASS compiled production images exclude test and development files'
+  'PASS restricted-role authentication failure'
+  'PASS automatic Queue startup'
+  'PASS automatic Worker readiness'
+)
+if [[ "$mode" == --full ]]; then
+  expected_standalone+=(
+    'PASS standalone startup'
+    'PASS real lost claim_job acknowledgement'
+    'PASS real lost complete_job acknowledgement'
+    'PASS real lost fail_job acknowledgement'
+    'PASS real pg-boss 12.0.0 -> 12.40.0 schema 26 -> 48'
+    'PASS cross-database denial'
+    'PASS shutdown during committed claim never launches Runner'
+    'PASS graceful Worker stop/restart during execution without recovery marker'
+    'PASS heartbeat loss cancels Runner; native retry and unrelated job resume automatically'
+    'PASS settlement DB backend disconnected before commit'
+  )
+else
+  expected_standalone+=('PASS standalone smoke (functional checks only; fault injection and migration not run)')
+fi
+for expected in "${expected_standalone[@]}"; do
   if ! grep -Fq "$expected" "$LOG/standalone.log"; then echo "Missing mandatory evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
 done
-if empty_daemon; then
+if [[ "$mode" == --smoke ]]; then
+  echo "core-e2e SKIPPED (smoke mode)" | tee -a "$LOG/results.log"
+elif empty_daemon; then
   for i in 1; do
     if ! empty_daemon; then
       echo "core-e2e-$i BLOCKED: residual Docker resources" | tee -a "$LOG/results.log"; fail=1; break

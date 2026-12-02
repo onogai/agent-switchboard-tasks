@@ -167,3 +167,18 @@ The Tasks service mounts only those two native directories and artifacts read-on
 ## Tests
 
 `npm ci --include=dev && npm run check && npm run build && npm test`. CI standalone exercises the real PostgreSQL queue, exact MCP catalog, restricted credentials, synthetic Codex execution/session reuse/retry through REST, gates, native retry/expiration, lost claim/settlement responses and graceful restart tests. The test-only fake Codex binary is absent from production images; real account login/OAuth and model execution are operator checks, not simulated acceptance. For disposable native ARM64 managed installation, use the existing `tests/run-vm-suite.sh` (one Core E2E). The older migration reports are historical, not current operator instructions.
+
+### Optional lightweight smoke pack
+
+For ordinary local changes on the disposable ARM64 test VM:
+
+```sh
+export TASKS_DISPOSABLE_DOCKER=1
+export TASKS_EXPECTED_SHA="$(git rev-parse HEAD)"
+export TASKS_LOG_DIR="$HOME/tasks-smoke-$(date +%Y%m%d-%H%M%S)"
+bash tests/run-vm-suite.sh --smoke
+```
+
+Smoke mode needs no Core checkout. It runs unit/type/build checks and the shared standalone functional checks: real PostgreSQL, actual container images, authentication and MCP catalog, scheduling, normal Job/Worker execution, explicit failure/retry, operator gates and ordinary restarts. It skips startup/active database outage injection, lost response and interrupted settlement scenarios, shutdown faults, historical database migration and the entire managed Core E2E (including backup/restore and failed updates). The result explicitly reports the skipped Core stage. No production credentials or real model turns are required. The normal scheduling test still waits for an actual scheduled Job.
+
+The full pack remains the default (`bash tests/run-vm-suite.sh` or `--full`), with the existing pinned Core checkout and full acceptance requirements; CI standalone also retains its default full coverage. Smoke PASS is not full release acceptance. Both modes retain the existing disposable-host, clean checkout, empty Docker and cleanup checks. Do not run these scripts against production.
