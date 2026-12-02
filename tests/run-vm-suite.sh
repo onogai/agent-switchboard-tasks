@@ -5,7 +5,7 @@ umask 077
 mode="${1:---full}"
 [[ "$#" -le 1 && ( "$mode" == --full || "$mode" == --smoke ) ]] || { echo "Usage: $0 [--full|--smoke]" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CORE_PIN="affbe90fddb7287c16e74981f93c614f58fcd43b"
+CORE_PIN="f6100e77b4aa8043a9870ed0662d0971cff13f1d"
 : "${TASKS_EXPECTED_SHA:?Set TASKS_EXPECTED_SHA to the exact Tasks test commit}"
 : "${TASKS_LOG_DIR:?Set TASKS_LOG_DIR to a new directory outside both checkouts}"
 CORE=""

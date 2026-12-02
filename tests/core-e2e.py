@@ -12,7 +12,7 @@ import sys
 import tarfile
 import unittest
 
-PIN = "affbe90fddb7287c16e74981f93c614f58fcd43b"
+PIN = "f6100e77b4aa8043a9870ed0662d0971cff13f1d"
 ROOT = Path(__file__).resolve().parents[1]
 CORE = Path(os.environ["TASKS_CORE_CHECKOUT"]).resolve()
 if os.environ.get("TASKS_DISPOSABLE_DOCKER") != "1" or os.getuid() == 0:
