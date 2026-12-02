@@ -193,9 +193,13 @@ wait_queue
 dc exec -T tasks node gate-smoke.js
 dc exec -T tasks node gate-smoke.js settle "$drain_job"
 dc exec -T tasks node queue-control.js enable
+fenced_job="$(dc exec -T tasks node /app/tests/ack-smoke.js seed sentinel)"
+dc exec -T tasks node gate-smoke.js claim "$fenced_job"
 touch "$fixture_root/lifecycle/postgres-recovery.json"
 dc exec -T tasks node gate-smoke.js
+dc exec -T tasks node gate-smoke.js fenced-settle "$fenced_job"
 rm "$fixture_root/lifecycle/postgres-recovery.json"
+dc exec -T tasks node gate-smoke.js settle "$fenced_job"
 dc exec -T tasks node smoke.js --fresh-queue
 echo 'PASS automatic Queue startup, persistent pause and live Core fence'
 dc exec -T tasksworker node --check auth.js
@@ -324,6 +328,28 @@ for mode in before after; do
     fault_container=""
   done
 done
+# Graceful stop while a committed claim response is still in flight.
+job="$(ack seed claim_job)"
+fault_container="$COMPOSE_PROJECT_NAME-fault-shutdown-claim"
+dc run -d --no-deps --name "$fault_container" -e TEST_DROP_TOOL=claim_job -e TEST_DROP_MODE=hold tasksworker node /app/tests/ack-proxy.js >/dev/null
+for i in $(seq 1 100); do
+  if docker exec "$fault_container" test -f /tmp/held-claim 2>/dev/null; then break; fi
+  sleep 0.1
+done
+docker exec "$fault_container" test -f /tmp/held-claim
+docker stop "$fault_container" >/dev/null
+test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job"
+test ! -e "$SWITCHBOARD_ADDON_STATE/runtime/inflight.json"
+docker rm -fv "$fault_container" >/dev/null
+fault_container=""
+dc up -d --no-deps tasksworker
+wait_executor "$(dc ps -q tasksworker)"
+sentinel="$(ack seed sentinel)"
+ack wait complete_job "$sentinel"
+ack wait fail_job "$job"
+test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job"
+dc stop tasksworker
+echo 'PASS shutdown during committed claim never launches Runner'
 # Real settlement transaction interrupted before commit. Preserve the existing
 # PostgreSQL backend fault, but require ordinary processing to resume.
 echo 'Checking settlement interrupted before commit'

@@ -272,6 +272,9 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             native=json.dumps({"type":"session_meta","payload":{"id":session}})+"\n"
             (day/("rollout-2026-11-30T12-30-00-"+session+".jsonl")).write_text(native)
             (home/"auth.json").write_text("fixture-only-private")
+            # First exercise the existing additive runtime-directory upgrade,
+            # then the actual immediate predecessor -> new revision transition.
+            self.fixture_revision("b8e6c4e7d7f256fa8677b8f508aa681d32490f1d")
             self.cli("addon","update",name,"--safe-state","--dry-run")
             self.assertFalse((root/"state/runtime").exists())
             candidate_job=self.call(target,records["create_job"],{"data":{"marker":"candidate-block"}})["id"]
@@ -283,6 +286,31 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.assertEqual(claimed["id"],candidate_job)
             self.call(target,records["complete_job"],{"id":candidate_job,"retry_count":claimed["retry_count"]})
             print("PASS candidate fenced and automatic claims after managed update",flush=True)
+            # Reconcile a representative legacy marker using only the old
+            # installed procedure; upgrade retains deliberate operator pauses.
+            self.svc(name,"tasks","node","queue-control.js","disable")
+            self.svc(name,"tasksworker","node","executor-control.js","disable")
+            worker=self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+name,
+                               "--filter","label=com.docker.compose.service=tasksworker")
+            self.docker("stop",worker)
+            legacy=root/"state/runtime/inflight.json"
+            legacy.write_text(json.dumps({"phase":"recovery","reason":"reconciled test fixture"}))
+            self.assertEqual(self.svc(name,"tasks","node","queue-control.js","recovery-status"),"required")
+            self.svc(name,"tasks","node","queue-control.js","recover","--yes")
+            self.assertFalse(legacy.exists())
+            self.docker("start",worker)
+            self.fixture_revision("HEAD")
+            self.cli("addon","update",name,"--safe-state",candidate_check=name)
+            self.assertFalse(legacy.exists())
+            self.assertIn("Queue execution: disabled",self.svc(name,"tasks","node","queue-control.js","status"))
+            self.assertIn("Local executor: disabled",self.svc(name,"tasksworker","node","executor-control.js","status"))
+            self.assertTrue(self.raw(target,records["claim_job"])["error"])
+            self.assertEqual(self.identity(name),ident)
+            self.assertEqual(self.call(target,records["get_task"],{"key":marker})["task"]["key"],marker)
+            self.assertEqual(self.call(target,records["get_job"],{"id":candidate_job})["job"]["state"],"completed")
+            self.svc(name,"tasks","node","queue-control.js","enable")
+            self.svc(name,"tasksworker","node","executor-control.js","enable")
+            print("PASS managed legacy recovery removal upgrade preserves data and operator pauses",flush=True)
             after={t["upstream_name"]:t for t in self.tools(target,name)}
             for upstream,record in records.items():
                 self.assertEqual(after[upstream]["id"],record["id"])

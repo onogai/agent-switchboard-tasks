@@ -11,10 +11,12 @@ try{
   if(mode==='claim'){
     const r=await client.callTool({name:'claim_job',arguments:{}});
     assert(!r.isError);assert.equal(parseResponse('claim_job',mcpText(r).text).job?.id,id);
-  }else if(mode==='settle'){
+  }else if(mode==='settle'||mode==='fenced-settle'){
     for(const name of ['heartbeat_job','complete_job'] as const){
       const r=await client.callTool({name,arguments:{id,retry_count:0}});
-      assert(!r.isError,mcpText(r).text);
+      if(mode==='fenced-settle'){
+        assert(r.isError);assert.match(mcpText(r).text,/Queue settlement blocked:/);
+      }else assert(!r.isError,mcpText(r).text);
     }
   }else{
     const r=await client.callTool({name:'claim_job',arguments:{}});

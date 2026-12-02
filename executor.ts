@@ -51,7 +51,7 @@ export async function runExecutor(runner:Runner){
     const expires=Date.parse(job.started_on)+job.expire_in_seconds*1000;
     const deadline=Math.min(Date.now()+3590000,expires-requestTimeout);
     if(!Number.isFinite(deadline)||deadline<=Date.now()){
-      console.error('Executor claim_job not confirmed: insufficient remaining lease');
+      console.error('Executor: claimed Job has insufficient remaining lease; left to pg-boss');
       return false;
     }
     const abort=new AbortController();current=abort;

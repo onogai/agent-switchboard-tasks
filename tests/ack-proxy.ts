@@ -4,11 +4,12 @@ import http from 'node:http';
 import {requiredEnv} from '../contracts.js';
 import {spawn} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
+import {setTimeout as sleep} from 'node:timers/promises';
 const upstream=requiredEnv('WORKER_URL');
 const target=requiredEnv('TEST_DROP_TOOL');
 if(!['claim_job','complete_job','fail_job'].includes(target))throw Error('Invalid fault mode');
 const mode=requiredEnv('TEST_DROP_MODE');
-if(!['before','after'].includes(mode))throw Error('Invalid drop mode');
+if(!['before','after','hold'].includes(mode))throw Error('Invalid drop mode');
 let dropped=false;
 const proxy=http.createServer(async(req,res)=>{
   try{
@@ -32,6 +33,11 @@ const proxy=http.createServer(async(req,res)=>{
       writeFileSync('/tmp/dropped-ack',target,{mode:0o600});
       res.destroy();
       return;
+    }
+    if(matches&&mode==='hold'&&target==='claim_job'&&upstreamResponse.ok&&JSON.parse(data.toString()).job){
+      dropped=true;
+      writeFileSync('/tmp/held-claim','claim',{mode:0o600});
+      await sleep(3500);
     }
     const replyHeaders=Object.fromEntries(upstreamResponse.headers);
     for(const k of ['content-encoding','transfer-encoding','content-length','connection'])delete replyHeaders[k];

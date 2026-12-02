@@ -1,7 +1,6 @@
 import {requiredEnv,mcpText,parseResponse,type Payload,type ToolName} from './contracts.js';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {setTimeout as sleep} from 'node:timers/promises';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 const c=new Client({name:'active-outage-test',version:'1'});
