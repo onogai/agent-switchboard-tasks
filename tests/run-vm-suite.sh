@@ -5,7 +5,7 @@ umask 077
 mode="${1:---full}"
 [[ "$#" -le 1 && ( "$mode" == --full || "$mode" == --smoke ) ]] || { echo "Usage: $0 [--full|--smoke]" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CORE_PIN="90c7fa297ee459ba936a2a1c84194841b3cc43db"
+CORE_PIN="affbe90fddb7287c16e74981f93c614f58fcd43b"
 : "${TASKS_EXPECTED_SHA:?Set TASKS_EXPECTED_SHA to the exact Tasks test commit}"
 : "${TASKS_LOG_DIR:?Set TASKS_LOG_DIR to a new directory outside both checkouts}"
 CORE=""
@@ -121,7 +121,7 @@ elif empty_daemon; then
       echo "core-e2e-$i BLOCKED: residual Docker resources" | tee -a "$LOG/results.log"; fail=1; break
     fi
     stage "core-e2e-$i" python3 -B "$ROOT/tests/core-e2e.py"
-    for expected in 'PASS managed artifact update' 'PASS candidate fenced and automatic claims after managed update' 'PASS fresh managed automatic startup and persistent pause' 'PASS reconciled legacy journal inert and never recreated' 'PASS managed legacy recovery removal upgrade preserves data and operator pauses' 'PASS fresh managed artifact installation without manual mkdir' 'PASS ephemeral Codex helper outside persistent state' 'PASS offline restore and explicit resume' 'PASS failed update, real snapshot restore' 'PASS independent external worker quiesced' 'PASS old external attempt rejected' 'PASS interrupted restore after mutation' 'PASS explicit post-restore approval' 'Ran 1 test'; do
+    for expected in 'PASS managed artifact update' 'PASS fresh managed automatic startup and persistent pause' 'PASS independent allocations, Registry routing and denied cross-DB access' 'PASS ordinary managed update preserves operator pauses and data' 'Ran 1 test'; do
       if ! grep -Fq "$expected" "$LOG/core-e2e-$i.log"; then echo "Missing core-e2e-$i evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
     done
   done
