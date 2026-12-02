@@ -11,19 +11,14 @@ try{
   if(process.argv[2]==='seed'){
     const {id}=await call('create_job',{data:{instructions:'synthetic executor test hold during DB outage'},retry_limit:1,heartbeat_seconds:10,expire_in_seconds:30});
     console.log(id);
-  }else if(process.argv[2]==='recover'){
-    const id=process.argv[3];let second;
-    for(let i=0;i<150;i++){
-      const {job}=await call('claim_job');
-      if(job){assert.equal(job.id,id);assert.equal(job.retry_count,1);second=job;break;}
-      await sleep(1000);
-    }
-    assert(second,'Native retry did not become claimable');
+  }else if(process.argv[2]==='stale'){
+    const id=process.argv[3];
+    const job=(await call('get_job',{id})).job;
+    assert.equal(job?.state,'completed');assert.equal(job?.retryCount,1);
     for(const name of ['heartbeat_job','complete_job','fail_job']){
       const arguments_={id,retry_count:0,...(name==='fail_job'?{error:'stale'}:{})};
       assert((await c.callTool({name,arguments:arguments_})).isError,'Stale attempt accepted: '+name);
     }
-    await call('complete_job',{id,retry_count:1,result:{test:'reconciled without second runtime invocation'}});
     assert.equal((await call('get_job',{id})).job?.state,'completed');
   }else throw Error('Unknown mode');
 }finally{await c.close();}

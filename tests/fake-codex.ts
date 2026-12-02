@@ -46,6 +46,6 @@ if(!existsSync(rollout))writeFileSync(rollout,JSON.stringify({type:'session_meta
 appendFileSync(rollout,JSON.stringify({type:'event_msg',payload:{type:'user_message',message:prompt}})+'\n');
 console.log(JSON.stringify({type:'thread.started',thread_id:session}));
 if(prompt.includes('hold before settlement'))await new Promise(resolve=>setTimeout(resolve,20000));
-if(prompt.includes('hold during DB outage'))await new Promise(resolve=>setTimeout(resolve,60000));
+if(prompt.includes('hold during DB outage')&&out.endsWith('/0/final.json'))await new Promise(resolve=>setTimeout(resolve,60000));
 console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:10,cached_input_tokens:5,output_tokens:2}}));
 writeFileSync(out,JSON.stringify({status:'succeeded',summary:'synthetic success'}));
