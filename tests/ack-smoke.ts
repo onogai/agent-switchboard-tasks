@@ -12,7 +12,7 @@ try{
   const states:Record<string,string>={claim_job:'active',complete_job:'completed',fail_job:'failed',sentinel:'created',retried:'completed'};
   if(action==='seed'){
     const data=tool==='fail_job'?{instructions:''}:{instructions:'synthetic executor test '+(tool==='precommit'?'hold before settlement':tool==='shutdown'?'hold during DB outage':'ack loss')};
-    const job=await call('create_job',{data,retry_limit:0,heartbeat_seconds:tool==='precommit'?60:10,expire_in_seconds:tool==='precommit'?45:30});
+    const job=await call('create_job',{data,retry_limit:0,heartbeat_seconds:tool==='precommit'?120:10,expire_in_seconds:tool==='precommit'?45:30});
     console.log(job.id);
   }else if(action==='check'){
     const job=(await call('get_job',{id})).job;
