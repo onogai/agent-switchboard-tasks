@@ -133,7 +133,7 @@ app.disable('x-powered-by');
 let stopping=false;
 app.get('/health',async(_req,res)=>{
   if(stopping)return res.status(503).json({ok:false});
-  try {await boss.getSchedules(queue);res.json({ok:true});}
+  try {await boss.getDb().executeSql('SELECT 1');res.json({ok:true});}
   catch {res.status(503).json({ok:false});}
 });
 const authorize=(credential:string):express.RequestHandler=>(req,res,next)=>{

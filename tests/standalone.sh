@@ -224,6 +224,9 @@ waiting_job="$(dc exec -T tasks node /app/tests/ack-smoke.js seed sentinel)"
 sleep 5
 dc exec -T tasks node /app/tests/ack-smoke.js check sentinel "$waiting_job"
 dc exec -T tasksworker touch /codex/test-login-ready
+# Restart resets the in-memory cache; unit tests exercise expiry with a fake clock.
+dc restart tasksworker
+wait_executor "$(dc ps -q tasksworker)"
 # Codex account alone is not enough: wait for explicit MCP not_ready.
 for i in $(seq 1 20); do
   if dc logs --no-color tasksworker 2>&1 | grep -q 'Runner readiness: switchboard_mcp_oauth_unavailable'; then break; fi
@@ -234,6 +237,8 @@ dc exec -T tasks node /app/tests/ack-smoke.js check sentinel "$waiting_job"
 test ! -e "$SWITCHBOARD_ADDON_STATE/runtime/inflight.json"
 test ! -e "$SWITCHBOARD_ADDON_STATE/runtime/worker.paused"
 dc exec -T tasksworker touch /codex/test-mcp-ready
+dc restart tasksworker
+wait_executor "$(dc ps -q tasksworker)"
 for i in $(seq 1 30); do
   if dc exec -T tasks node /app/tests/ack-smoke.js check complete_job "$waiting_job" >/dev/null 2>&1; then break; fi
   sleep 1

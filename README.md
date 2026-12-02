@@ -38,7 +38,7 @@ docker exec "$queue" node queue-control.js enable
 docker exec "$worker" node executor-control.js enable
 ```
 
-Queue and Worker are enabled by default; ordinary restart, reboot and successful update preserve operator intent. The old container-local enable markers are ignored on upgrade. Pauses are persistent and prevent new claims, not exact-attempt heartbeat or settlement. Worker waits for both Codex account login and an enabled, OAuth-authorized Switchboard MCP server (`codex mcp list --json`). Missing readiness is not a pause. Positive readiness is cached for up to 30 seconds; the CLI's reported OAuth status is a credential-readiness check, not a live tool-call authorization test.
+Queue and Worker are enabled by default; ordinary restart, reboot and successful update preserve operator intent. The old container-local enable markers are ignored on upgrade. Pauses are persistent and prevent new claims, not exact-attempt heartbeat or settlement. Worker waits for both Codex account login and an enabled, OAuth-authorized Switchboard MCP server (`codex mcp list --json`). Missing readiness is not a pause. Positive readiness is cached in memory for five minutes and negative readiness for one minute; a Worker restart resets the cache. Readiness is retried automatically on cache expiry when execution is enabled; the CLI's reported OAuth status is a credential-readiness check, not a live tool-call authorization test.
 
 ### Execution errors and upgrade from the legacy recovery mechanism
 
