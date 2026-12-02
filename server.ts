@@ -8,7 +8,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import {databaseConfig,safeError,QueueError} from './db-config.js';
-import {coreBlock,queueBlock,claimBlockedPrefix,recoveryCommand} from './runtime-gate.js';
+import {coreBlock,queueBlock,claimBlockedPrefix} from './runtime-gate.js';
 import {artifactShape,getJobArtifact} from './job-artifacts.js';
 
 function secret(name:string) {
@@ -36,7 +36,7 @@ let lastBlock:string|null=null;
 const requireClaim=()=>{
   const reason=queueBlock();
   if(reason!==lastBlock){
-    if(reason)console.error('Queue claims blocked:',reason,'; recovery if required:',recoveryCommand());
+    if(reason)console.error('Queue claims blocked:',reason);
     else console.log('Queue claims enabled');
     lastBlock=reason;
   }
@@ -171,7 +171,6 @@ app.use(rejectRequest);
 const http=app.listen(8776,'0.0.0.0',()=>{
   lastBlock=queueBlock();
   console.log('Tasks MCP ready; Queue claims:',lastBlock||'enabled');
-  if(lastBlock&&lastBlock!=='Operator pause')console.error('Recovery if required:',recoveryCommand());
 });
 async function stop(){
   if(stopping)return;

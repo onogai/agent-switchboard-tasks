@@ -7,7 +7,6 @@ services:
     restart: unless-stopped
     environment:
       HOME: /tmp
-      TASKS_RECOVERY_SCRIPT: "${SWITCHBOARD_ADDON_STATE:?}/../source/recover.sh"
       PGHOST: "${SWITCHBOARD_POSTGRES_HOST:?}"
       PGPORT: "${SWITCHBOARD_POSTGRES_PORT:?}"
       PGDATABASE: "${SWITCHBOARD_POSTGRES_DB:?}"
@@ -79,7 +78,6 @@ services:
         condition: service_healthy
     environment:
       HOME: /tmp
-      TASKS_RECOVERY_SCRIPT: "${SWITCHBOARD_ADDON_STATE:?}/../source/recover.sh"
       CODEX_HOME: /codex
       ARTIFACTS_DIR: /artifacts
       WORKER_URL: "http://addon-${SWITCHBOARD_ADDON_INSTANCE}:8776/worker"

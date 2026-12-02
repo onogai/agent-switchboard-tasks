@@ -193,9 +193,13 @@ wait_queue
 dc exec -T tasks node gate-smoke.js
 dc exec -T tasks node gate-smoke.js settle "$drain_job"
 dc exec -T tasks node queue-control.js enable
+fenced_job="$(dc exec -T tasks node /app/tests/ack-smoke.js seed sentinel)"
+dc exec -T tasks node gate-smoke.js claim "$fenced_job"
 touch "$fixture_root/lifecycle/postgres-recovery.json"
 dc exec -T tasks node gate-smoke.js
+dc exec -T tasks node gate-smoke.js fenced-settle "$fenced_job"
 rm "$fixture_root/lifecycle/postgres-recovery.json"
+dc exec -T tasks node gate-smoke.js settle "$fenced_job"
 dc exec -T tasks node smoke.js --fresh-queue
 echo 'PASS automatic Queue startup, persistent pause and live Core fence'
 dc exec -T tasksworker node --check auth.js
@@ -236,7 +240,15 @@ wait_executor "$(dc ps -q tasksworker)"
 dc exec -T tasks node executor-smoke.js
 dc exec -T tasksworker sh -c 'test "$(find /artifacts -name metadata.json | wc -l)" -eq 5'
 echo 'PASS automatic Worker readiness and idle restart (Codex login and Switchboard MCP OAuth)'
-# Real DB outage while Codex is running. Wait for proof the child started.
+# Idle polling must neither write a journal nor request /health from Executor.
+# An independent healthcheck is still part of the Queue service.
+test ! -e "$SWITCHBOARD_ADDON_STATE/runtime/inflight.json"
+runtime_before="$(find "$SWITCHBOARD_ADDON_STATE/runtime" -printf '%f %s %T@\n' | sort)"
+sleep 5
+test "$runtime_before" = "$(find "$SWITCHBOARD_ADDON_STATE/runtime" -printf '%f %s %T@\n' | sort)"
+ack(){ dc exec -T tasks node /app/tests/ack-smoke.js "$@"; }
+# Real DB outage while Codex is running. Native retry is allowed, but only
+# after the first invocation has finished and the lease has expired.
 job="$(dc exec -T tasks node outage-job-smoke.js seed)"
 [[ "$job" =~ ^[0-9a-f-]{36}$ ]]
 for i in $(seq 1 30); do
@@ -249,29 +261,18 @@ for i in $(seq 1 25); do
   if [[ -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json" ]]; then break; fi
   sleep 1
 done
-# Lost heartbeat must cancel the synthetic process, not report clean success.
 python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["status"]=="failed" and "Cancelled" in m["summary"]' "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
-dc exec -T tasksworker node executor-control.js status | grep 'disabled'
+dc exec -T tasksworker node executor-control.js status | grep 'enabled'
+test ! -e "$SWITCHBOARD_ADDON_STATE/runtime/inflight.json"
 docker start "$db" >/dev/null
-for i in $(seq 1 60); do
-  if dc exec -T tasks node -e 'fetch("http://127.0.0.1:8776/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null; then break; fi
-  sleep 1
-done
-dc kill -s SIGKILL tasksworker
-dc up -d --no-deps tasksworker
-wait_executor "$(dc ps -q tasksworker)"
-sleep 5
-dc exec -T tasksworker node executor-control.js status | grep 'disabled'
-dc exec -T tasks node gate-smoke.js
-dc exec -T tasksworker node executor-control.js disable
-dc stop tasksworker
-dc exec -T tasks node queue-control.js recover --yes
-dc exec -T tasks node outage-job-smoke.js recover "$job"
-dc exec -T tasks node queue-control.js status | grep 'enabled'
-echo 'PASS executor crash/restart after heartbeat ambiguity with queue blocked until recovery'
-test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
+wait_queue
+sentinel="$(ack seed sentinel)"
+ack wait complete_job "$sentinel"
+ack wait retried "$job"
+test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1/metadata.json"
+dc exec -T tasks node outage-job-smoke.js stale "$job"
+echo 'PASS heartbeat loss cancels Runner; native retry and unrelated job resume automatically'
 dc exec -T tasks node queue-control.js disable
-dc up -d --no-deps tasksworker
 dc exec -T tasks node availability-smoke.js seed
 docker stop "$db" >/dev/null
 dc exec -T tasks node availability-smoke.js down
@@ -284,67 +285,73 @@ dc exec -T tasks node gate-smoke.js
 dc exec -T tasks node availability-smoke.js recover
 echo 'PASS standalone startup, queue, Worker, gate, idle outage and restart checks'
 
-# Deterministic lost acknowledgements after real queue commits. A proxy is
-# test-only, loopback-bound within an isolated one-off Executor container.
-# The production queue/Worker code is unchanged.
-dc exec -T tasksworker node executor-control.js enable
+# Lost responses before/after real DB operations. No compensating settlement
+# or manual recovery. The independent sentinel completes in the same process.
 dc stop tasksworker
 dc exec -T tasks node queue-control.js enable
-ack(){ dc exec -T tasks node /app/tests/ack-smoke.js "$@"; }
-for tool in claim_job complete_job fail_job; do
-  job="$(ack seed "$tool")"
-  [[ "$job" =~ ^[0-9a-f-]{36}$ ]]
-  fault_container="$COMPOSE_PROJECT_NAME-fault-$tool"
-  dc run -d --no-deps --name "$fault_container" -e "TEST_DROP_TOOL=$tool" tasksworker node /app/tests/ack-proxy.js >/dev/null
-  wait_executor "$fault_container"
-  for i in $(seq 1 40); do
-    if docker exec "$fault_container" test -f /tmp/dropped-ack 2>/dev/null && docker logs "$fault_container" 2>&1 | grep -q 'Executor paused: outcome uncertain'; then break; fi
-    sleep 1
-  done
-  docker exec "$fault_container" test -f /tmp/dropped-ack
-  docker logs "$fault_container" 2>&1 | grep 'Executor paused: outcome uncertain'
-  ack check "$tool" "$job"
-  if [[ "$tool" == claim_job ]]; then
-    test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job"
-  else
-    test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
+for mode in before after; do
+  for tool in claim_job complete_job fail_job; do
+    job="$(ack seed "$tool")"
+    [[ "$job" =~ ^[0-9a-f-]{36}$ ]]
+    fault_container="$COMPOSE_PROJECT_NAME-fault-$mode-$tool"
+    dc run -d --no-deps --name "$fault_container" -e "TEST_DROP_TOOL=$tool" -e "TEST_DROP_MODE=$mode" tasksworker node /app/tests/ack-proxy.js >/dev/null
+    wait_executor "$fault_container"
+    for i in $(seq 1 40); do
+      if docker exec "$fault_container" test -f /tmp/dropped-ack 2>/dev/null && docker logs "$fault_container" 2>&1 | grep -q "Executor $tool not confirmed"; then break; fi
+      sleep 1
+    done
+    docker exec "$fault_container" test -f /tmp/dropped-ack
+    docker logs "$fault_container" 2>&1 | grep "Executor $tool not confirmed"
+    sentinel="$(ack seed sentinel)"
+    ack wait complete_job "$sentinel"
+    # No extra health requests from the actual Executor (proxy records them).
+    docker exec "$fault_container" test ! -e /tmp/health-request
+    test ! -e "$SWITCHBOARD_ADDON_STATE/runtime/inflight.json"
+    if [[ "$mode" == after && "$tool" == claim_job ]]; then
+      test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job"
+      ack wait fail_job "$job"
+      test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job"
+    elif [[ "$mode" == before && "$tool" != claim_job ]]; then
+      ack wait fail_job "$job"
+      test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
+    elif [[ "$tool" == fail_job ]]; then
+      ack wait fail_job "$job"
+      test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
+    else
+      ack wait complete_job "$job"
+      test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
+    fi
     test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
-  fi
-  sentinel="$(ack seed sentinel)"
-  sleep 5
-  ack check sentinel "$sentinel"
-  test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
-  # Kill PID 1 (init + proxy + executor), restart the same container, and
-  # then recreate the actual Executor service. Recovery blocks both claims.
-  docker kill "$fault_container" >/dev/null
-  docker start "$fault_container" >/dev/null
-  wait_executor "$fault_container"
-  sleep 5
-  docker exec "$fault_container" node executor-control.js status | grep 'disabled'
-  ack check "$tool" "$job"
-  ack check sentinel "$sentinel"
-  test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
-  docker rm -fv "$fault_container" >/dev/null
-  fault_container=""
-  dc up -d --no-deps --force-recreate tasksworker
-  wait_executor "$(dc ps -q tasksworker)"
-  sleep 5
-  dc exec -T tasksworker node executor-control.js status | grep 'disabled'
-  ack check sentinel "$sentinel"
-  test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
-  dc exec -T tasks node gate-smoke.js
-  # Routine enable must not acknowledge an uncertain attempt.
-  dc exec -T tasks node queue-control.js enable | grep 'disabled'
-  dc stop tasksworker
-  if [[ "$tool" == claim_job ]]; then ack finish "$tool" "$job"; fi
-  dc exec -T tasks node queue-control.js recover --yes
-  ack finish sentinel "$sentinel"
-  echo "PASS real lost $tool acknowledgement: no runtime replay or subsequent claim"
-  echo "PASS executor crash/restart/recreate after $tool ambiguity"
+    docker exec "$fault_container" node executor-control.js status | grep 'enabled'
+    echo "PASS real lost $tool acknowledgement ($mode commit); unrelated job completed"
+    docker rm -fv "$fault_container" >/dev/null
+    fault_container=""
+  done
 done
-# Real settlement transaction interrupted before commit. Lock the active job
-# row during the synthetic runtime, observe a blocked UPDATE, terminate its
-# backend before releasing the lock. No application test hooks.
+# Graceful stop while a committed claim response is still in flight.
+job="$(ack seed claim_job)"
+fault_container="$COMPOSE_PROJECT_NAME-fault-shutdown-claim"
+dc run -d --no-deps --name "$fault_container" -e TEST_DROP_TOOL=claim_job -e TEST_DROP_MODE=hold tasksworker node /app/tests/ack-proxy.js >/dev/null
+for i in $(seq 1 100); do
+  if docker exec "$fault_container" test -f /tmp/held-claim 2>/dev/null; then break; fi
+  sleep 0.1
+done
+docker exec "$fault_container" test -f /tmp/held-claim
+docker stop "$fault_container" >/dev/null
+test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job"
+test ! -e "$SWITCHBOARD_ADDON_STATE/runtime/inflight.json"
+docker rm -fv "$fault_container" >/dev/null
+fault_container=""
+dc up -d --no-deps tasksworker
+wait_executor "$(dc ps -q tasksworker)"
+sentinel="$(ack seed sentinel)"
+ack wait complete_job "$sentinel"
+ack wait fail_job "$job"
+test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job"
+dc stop tasksworker
+echo 'PASS shutdown during committed claim never launches Runner'
+# Real settlement transaction interrupted before commit. Preserve the existing
+# PostgreSQL backend fault, but require ordinary processing to resume.
 echo 'Checking settlement interrupted before commit'
 job="$(ack seed precommit)"
 dc up -d --no-deps tasksworker
@@ -375,41 +382,34 @@ done
 [[ "$(sql "SELECT pg_terminate_backend($blocked,5000)")" == t ]]
 [[ "$(sql "SELECT pg_terminate_backend($locker,5000)")" == t ]]
 wait "$locker_process" || true
-for i in $(seq 1 20); do
-  if dc exec -T tasksworker node executor-control.js status | grep -q 'disabled'; then break; fi
-  sleep 1
-done
-dc exec -T tasksworker node executor-control.js status | grep 'disabled'
-ack check claim_job "$job"
+sentinel="$(ack seed sentinel)"
+ack wait complete_job "$sentinel"
+ack wait fail_job "$job"
 test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/metadata.json"
 test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$job/1"
-sentinel="$(ack seed sentinel)"
-sleep 5
-ack check claim_job "$job"
-ack check sentinel "$sentinel"
-test ! -e "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel"
-ack finish claim_job "$job"
-echo 'PASS settlement DB backend disconnected before commit; attempt remains active and no blind retry'
-# A known recovery block survives restart and cannot be cleared by enable.
-dc restart tasksworker
-wait_executor "$(dc ps -q tasksworker)"
-sleep 5
-ack check sentinel "$sentinel"
-dc exec -T tasksworker node executor-control.js enable | grep 'disabled'
-dc exec -T tasks node gate-smoke.js
-dc stop tasksworker
-dc exec -T tasks node queue-control.js recover --yes
-dc up -d --no-deps tasksworker
-wait_executor "$(dc ps -q tasksworker)"
+test ! -e "$SWITCHBOARD_ADDON_STATE/runtime/inflight.json"
+echo 'PASS settlement DB backend disconnected before commit; native expiration and unrelated job'
+# Terminate during execution: old attempt is left to pg-boss, Docker restart
+# can process unrelated jobs without operator acknowledgement.
+job="$(ack seed shutdown)"
 for i in $(seq 1 30); do
-  if ack check complete_job "$sentinel" >/dev/null 2>&1; then break; fi
+  if grep -q thread.started "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/events.jsonl" 2>/dev/null; then break; fi
   sleep 1
 done
-ack check complete_job "$sentinel"
-test -s "$SWITCHBOARD_ADDON_STATE/artifacts/$sentinel/0/metadata.json"
-echo 'PASS explicit local Executor reapproval'
+grep -q thread.started "$SWITCHBOARD_ADDON_STATE/artifacts/$job/0/events.jsonl"
+dc stop tasksworker
+test ! -e "$SWITCHBOARD_ADDON_STATE/runtime/inflight.json"
+sentinel="$(ack seed sentinel)"
+dc up -d --no-deps tasksworker
+wait_executor "$(dc ps -q tasksworker)"
+ack wait complete_job "$sentinel"
+ack wait fail_job "$job"
+echo 'PASS graceful Worker stop/restart during execution without recovery marker'
+# Kernel process lock prevents another worker from sharing the local state.
+dc exec -T tasksworker sh -ec 'if flock -n /runtime/worker.lock true; then exit 1; fi'
 dc exec -T tasksworker node executor-control.js disable
 dc exec -T tasks node queue-control.js disable
+test ! -e "$SWITCHBOARD_ADDON_STATE/runtime/inflight.json"
 
 # Actual historical package, separate restricted DB and credential. The
 # historical source version is a candidate; fail rather than fake a schema
