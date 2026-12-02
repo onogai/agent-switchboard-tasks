@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+mode="${1:---full}"
+[[ "$#" -le 1 && ( "$mode" == --full || "$mode" == --smoke ) ]] || { echo "Usage: $0 [--full|--smoke]" >&2; exit 2; }
 trap 'printf "Standalone failed at line %s (exit %s)\n" "$LINENO" "$?" >&2' ERR
 cd "$(dirname "$0")/.."
 [[ "${TASKS_DISPOSABLE_DOCKER:-}" == 1 && "$(id -u)" != 0 ]] || { echo 'Requires explicitly opted-in disposable non-root Docker host'; exit 1; }
@@ -144,6 +146,7 @@ fault_container=""
 cat "$SWITCHBOARD_ADDON_STATE/valid-password" > "$SWITCHBOARD_ADDON_STATE/secrets/pgpassword"
 rm "$SWITCHBOARD_ADDON_STATE/valid-password" "$SWITCHBOARD_ADDON_STATE/auth-failure.log"
 echo 'PASS restricted-role authentication failure and sanitized startup'
+if [[ "$mode" == --full ]]; then
 # Startup failure with the real DB stopped, then automatic recovery.
 echo 'Checking startup failure with PostgreSQL stopped'
 docker stop "$db" >/dev/null
@@ -166,6 +169,7 @@ docker start "$db" >/dev/null
 dc restart tasks
 wait_queue
 echo 'PASS queue recovery after startup outage'
+fi
 dc up -d --wait --wait-timeout 180
 dc exec -T tasks node queue-control.js status | grep 'Queue execution: enabled'
 dc exec -T tasksworker node executor-control.js status | grep 'Local executor: enabled'
@@ -246,6 +250,10 @@ test ! -e "$SWITCHBOARD_ADDON_STATE/runtime/inflight.json"
 runtime_before="$(find "$SWITCHBOARD_ADDON_STATE/runtime" -printf '%f %s %T@\n' | sort)"
 sleep 5
 test "$runtime_before" = "$(find "$SWITCHBOARD_ADDON_STATE/runtime" -printf '%f %s %T@\n' | sort)"
+if [[ "$mode" == --smoke ]]; then
+  echo 'PASS standalone smoke (functional checks only; fault injection and migration not run)'
+  exit 0
+fi
 ack(){ dc exec -T tasks node /app/tests/ack-smoke.js "$@"; }
 # Real DB outage while Codex is running. Native retry is allowed, but only
 # after the first invocation has finished and the lease has expired.
