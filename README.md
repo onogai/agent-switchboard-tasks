@@ -38,13 +38,46 @@ docker exec "$queue" node queue-control.js enable
 docker exec "$worker" node executor-control.js enable
 ```
 
-Queue and Worker are enabled by default; ordinary restart, reboot and successful update preserve operator intent. The old container-local enable markers are ignored on upgrade. Pauses are persistent and prevent new claims, not exact-attempt heartbeat or settlement. Worker waits for both Codex account login and an enabled, OAuth-authorized Switchboard MCP server (`codex mcp list --json`). Missing readiness is not a pause. Positive readiness is cached for up to 30 seconds; the CLI's reported OAuth status is a credential-readiness check, not a live tool-call authorization test. The Worker records one durable in-flight operation before claim and clears it only after an acknowledged empty claim or settlement. A surviving marker or ambiguous response blocks new claims from both local and external workers. Logs identify the cause and the installed recovery script. After reviewing previous execution, the job state and external effects, run from the Core checkout:
+Queue and Worker are enabled by default; ordinary restart, reboot and successful update preserve operator intent. The old container-local enable markers are ignored on upgrade. Pauses are persistent and prevent new claims, not exact-attempt heartbeat or settlement. Worker waits for both Codex account login and an enabled, OAuth-authorized Switchboard MCP server (`codex mcp list --json`). Missing readiness is not a pause. Positive readiness is cached for up to 30 seconds; the CLI's reported OAuth status is a credential-readiness check, not a live tool-call authorization test.
 
-```sh
-./addons/tasks/source/recover.sh
-```
+### Execution errors and upgrade from the legacy recovery mechanism
 
-With no local recovery required, the script exits successfully without changing containers; a failed status check exits nonzero. For an unresolved operation, the script requests explicit reconciliation confirmation, stops the local Worker, acknowledges the marker, and starts the Worker again. Deliberate pauses are preserved. It does not clear a Core fence. For failed managed updates or restores follow the printed existing Core recovery command. Core approval remains necessary; never restart external workers before reconciling their attempts. No retry or model execution is replayed by the script itself. Native pg-boss lease expiration/retry behavior is unchanged.
+The Executor polls the authenticated claim endpoint directly. pg-boss alone
+owns job state, heartbeat expiration, retries and exact-attempt settlement.
+A failed or lost claim response never launches the Runner. A lost heartbeat
+cancels the local invocation; an uncertain settlement is not replayed or
+compensated by the Executor. The next poll follows a bounded delay, after
+local execution has terminated. A Runner rejection whose cleanup cannot be
+confirmed ends the Worker process; Docker restarts it. The Worker retains
+one kernel process lock for its lifetime, not a per-job journal.
+
+These are native at-least-once queue semantics when retries are enabled,
+not exactly-once external effects. A committed operation may have lost its
+response. Inspect the Job, retry count, artifacts and external effects
+before deciding how to reconcile or enqueue additional work. Jobs with
+retry_limit=0 are not retried automatically. Use application-level
+idempotency where appropriate. Log messages identify the unconfirmed
+operation without dumping credentials, prompts or raw responses.
+
+**Before upgrading an old installation:** pause both the queue and local
+Executor using the old control commands; allow existing executions to drain.
+Inspect the old recovery status and reconcile any unresolved legacy
+inflight.json using the old installed procedure **before** deploying this
+revision. Confirm both persistent pauses and that no legacy marker remains.
+Then perform the normal managed update (use --safe-state for a private
+snapshot). Deliberate pauses remain in place; enable the desired scopes
+only after reviewing the updated installation. Do not silently bypass
+unresolved old recovery during upgrade. A known reconciled legacy file
+is inert in the new runtime and can be removed manually while stopped;
+there is no new migration or cleanup protocol. Rolling back to old code
+reintroduces its old journal behavior: inspect legacy state and reconcile
+before starting that revision.
+
+The Core-owned read-only lifecycle fence is independent of Tasks-local
+execution. For interrupted managed updates or offline restores, use the
+existing Core recovery/explicit resume procedures. Never start independent
+workers before reconciling historical attempts. Restoring historical state
+can replay work; a restore is not an external-effects rollback.
 
 ### Linux host prerequisite for the Codex sandbox
 
@@ -133,4 +166,4 @@ The Tasks service mounts only those two native directories and artifacts read-on
 
 ## Tests
 
-`npm ci --include=dev && npm run check && npm run build && npm test`. CI standalone exercises the real PostgreSQL queue, exact MCP catalog, restricted credentials, synthetic Codex execution/session reuse/retry through REST, gates and existing recovery tests. The test-only fake Codex binary is absent from production images; real account login/OAuth and model execution are operator checks, not simulated acceptance. For disposable native ARM64 managed installation, use the existing `tests/run-vm-suite.sh` (one Core E2E). The older migration reports are historical, not current operator instructions.
+`npm ci --include=dev && npm run check && npm run build && npm test`. CI standalone exercises the real PostgreSQL queue, exact MCP catalog, restricted credentials, synthetic Codex execution/session reuse/retry through REST, gates, native retry/expiration, lost claim/settlement responses and graceful restart tests. The test-only fake Codex binary is absent from production images; real account login/OAuth and model execution are operator checks, not simulated acceptance. For disposable native ARM64 managed installation, use the existing `tests/run-vm-suite.sh` (one Core E2E). The older migration reports are historical, not current operator instructions.

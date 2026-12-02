@@ -229,38 +229,23 @@ print('RESULT='+json.dumps(asyncio.run(run())))
             self.svc(peer,"tasks","node","queue-control.js","enable")
             self.assertIsNone(self.call(target,peer_records["claim_job"])["job"])
             print("PASS fresh managed automatic startup and persistent pause",flush=True)
-            # Representative crash marker with a stopped worker. Run the real
-            # installed host recovery script, not a test-only control path.
+            # The new runtime does not recreate a Tasks-local journal. A
+            # reconciled legacy file is inert, even across a managed restart.
             peer_root=self.checkout/"addons"/peer
-            script=str(peer_root/"source/recover.sh")
-            # No marker: a successful no-op. Real Docker exec failure must
-            # not be reported as a successful no-op.
-            result=subprocess.run([script],input="",text=True,env=self.env,
-                                  stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
-            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-            self.assertIn("No actionable local recovery",result.stdout)
-            self.assertNotIn("Recovery acknowledged",result.stdout)
-            peer_queue=self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+peer,
-                                   "--filter","label=com.docker.compose.service=tasks")
-            self.docker("stop",peer_queue)
-            try:
-                result=subprocess.run([script],input="",text=True,env=self.env,
-                                      stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
-                self.assertNotEqual(result.returncode,0,result.stdout+result.stderr)
-                self.assertIn("Failed to query local recovery status",result.stderr)
-            finally:
-                self.cli("addon","restart",peer)
-            print("PASS recover.sh distinguishes no-op from failed Docker exec",flush=True)
-            peer_worker=self.docker("ps","-q","--filter","label=com.docker.compose.project=switchboard-addon-"+peer,
-                                    "--filter","label=com.docker.compose.service=tasksworker")
-            self.docker("stop",peer_worker)
-            (peer_root/"state/runtime/inflight.json").write_text(json.dumps({"phase":"claim"}))
-            self.assertTrue(self.raw(target,peer_records["claim_job"])["error"])
-            result=subprocess.run([str(peer_root/"source/recover.sh")],input=peer+"\n",text=True,
-                                  env=self.env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=60)
-            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            legacy=peer_root/"state/runtime/inflight.json"
+            self.assertFalse(legacy.exists())
+            self.assertFalse((peer_root/"source/recover.sh").exists())
+            self.cli("addon","stop",peer)
+            legacy.write_text(json.dumps({"phase":"recovery","reason":"reconciled test fixture"}))
+            before=legacy.read_bytes()
+            self.cli("addon","start",peer)
             self.assertIsNone(self.call(target,peer_records["claim_job"])["job"])
-            print("PASS installed recover.sh acknowledges local recovery",flush=True)
+            self.assertEqual(legacy.read_bytes(),before)
+            self.cli("addon","stop",peer)
+            legacy.unlink()
+            self.cli("addon","start",peer)
+            self.assertFalse(legacy.exists())
+            print("PASS reconciled legacy journal inert and never recreated",flush=True)
             self.svc(peer,"tasks","sh","-ec","test -d /codex-sessions; test -d /codex-archived-sessions; test ! -e /codex")
             print("PASS fresh managed artifact installation without manual mkdir",flush=True)
             name,records,ident,marker=records_by_target[target]
