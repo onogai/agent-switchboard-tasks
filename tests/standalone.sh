@@ -186,7 +186,8 @@ for(const op of ["create_job","upsert_task","list_tasks","get_job","list_jobs","
 assert.equal((await post("/worker/claim",w)).status,200);
 assert.equal((await post("/worker/heartbeat",w,{})).status,400);
 '
-dc exec -T tasksworker sh -ec 'test ! -e /run/secrets/pgpassword; test ! -e /run/secrets/mcptoken; test -r /run/secrets/workertoken'
+dc exec -T tasksworker sh -ec 'test ! -e /run/secrets/pgpassword; test ! -e /run/secrets/mcptoken; test -r /run/secrets/workertoken; test ! -e /run/secrets/coretoken; test ! -e /run/secrets/multisteptoken'
+dc exec -T tasksstepworker sh -ec 'test ! -e /run/secrets/pgpassword; test ! -e /run/secrets/mcptoken; test ! -e /run/secrets/workertoken; test -r /run/secrets/multisteptoken; test -r /run/secrets/coretoken; test ! -e /codex'
 dc exec -T tasks sh -ec 'test ! -e /codex; test -d /codex-sessions; test -d /codex-archived-sessions; test -d /artifacts; ! touch /artifacts/read-only-probe 2>/dev/null; ! touch /codex-sessions/read-only-probe 2>/dev/null'
 echo 'PASS dedicated Worker credential and isolated secret mounts'
 # Deliberate pause persists, but an existing attempt can still drain.

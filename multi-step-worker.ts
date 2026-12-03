@@ -22,7 +22,7 @@ process.on('SIGTERM',stop);process.on('SIGINT',stop);
 async function run(job:ClaimedJob){
   const attempt={id:job.id,retry_count:job.retry_count};
   const expires=Date.parse(job.started_on)+job.expire_in_seconds*1000;
-  const deadline=Math.min(Date.now()+3590000,expires-timeout);
+  const deadline=expires-timeout;
   if(!Number.isFinite(deadline)||deadline<=Date.now())return;
   const abort=new AbortController();active=abort;
   const timer=setTimeout(()=>abort.abort(new Error('Job deadline exceeded')),deadline-Date.now());
@@ -36,10 +36,10 @@ async function run(job:ClaimedJob){
       catch{lost=true;abort.abort();console.error('Multi-step heartbeat unconfirmed');return;}
     }
   })();
-  const mcp=privateMcp(core,coreToken,abort.signal);
+  const mcp=privateMcp(core,coreToken,abort.signal,deadline);
   let result:Payload|undefined,error:string|undefined;
   try{
-    result=await executeDefinition(job.data.definition,job.data.input??{},mcp.call,abort.signal);
+    result=await executeDefinition(job.data.definition,job.data.input??{},mcp.call,abort.signal,deadline);
   }catch(e){
     error=abort.signal.aborted?'Job aborted or deadline exceeded':e instanceof DefinitionError||e instanceof StepError?e.message:'Execution failed';
   }finally{

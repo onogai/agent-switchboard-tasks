@@ -2,7 +2,6 @@ import {validate,type Specification} from '@openworkflowspec/sdk';
 import {Ajv} from 'ajv';
 
 export type Definition=Specification.Workflow;
-export type Step=Specification.Task;
 export type JsonObject=Record<string,unknown>;
 export class DefinitionError extends Error {}
 export class StepError extends Error {}
@@ -24,6 +23,12 @@ function template(value:unknown,path:string){
   if(typeof value==='string'){try{expression(value);}catch{reject(path,'invalid expression delimiters');}}
   else if(Array.isArray(value))value.forEach((v,i)=>template(v,path+'.'+i));
   else if(object(value))for(const v of Object.values(value))template(v,path);
+}
+function transform(value:unknown,path:string){
+  if(typeof value==='string'){
+    try{if(!expression(value))reject(path,'expected strict jq expression');}catch{reject(path,'expected strict jq expression');}
+  }else if(!object(value))reject(path,'expected object or expression');
+  template(value,path);
 }
 export function outputValidator(value:unknown,path:string){
   const schema=fields(value,['format','document'],path);
@@ -53,17 +58,17 @@ export function validateDefinition(raw:unknown):Definition{
     if(step.input!==undefined){
       const input=fields(step.input,['from'],path+'.input');
       if(!('from' in input))reject(path+'.input','missing from');
-      template(input.from,path+'.input.from');
+      transform(input.from,path+'.input.from');
     }
     if(step.output!==undefined){
       const output=fields(step.output,['as','schema'],path+'.output');
-      if('as' in output)template(output.as,path+'.output.as');
+      if('as' in output)transform(output.as,path+'.output.as');
       if('schema' in output)outputValidator(output.schema,path+'.output.schema');
     }
     if(step.export!==undefined){
       const exp=fields(step.export,['as'],path+'.export');
       if(!('as' in exp))reject(path+'.export','missing as');
-      template(exp.as,path+'.export.as');
+      transform(exp.as,path+'.export.as');
     }
     if('set' in step){
       if('call' in step||'with' in step)reject(path,'set cannot be combined with call');

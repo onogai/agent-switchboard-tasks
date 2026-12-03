@@ -40,6 +40,8 @@ test('cancellation stops subsequent steps',async()=>{
   const d=def({one:{call:'switchboard.mcp',with:{name:'one',arguments:{}}}},{two:{call:'switchboard.mcp',with:{name:'two',arguments:{}}}});
   await assert.rejects(executeDefinition(d,{},async()=>{calls++;abort.abort();return {};},abort.signal));
   assert.equal(calls,1);
+  await assert.rejects(executeDefinition(d,{},async()=>{calls++;return {};},signal(),Date.now()-1),/deadline/);
+  assert.equal(calls,1);
 });
 test('normalization deduplicates JSON text and preserves extra content',()=>{
   const content={count:0};

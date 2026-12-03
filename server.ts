@@ -61,7 +61,7 @@ const jobOptions = (a:z.infer<z.ZodObject<typeof opts>>):SendOptions => ({
   ...(a.retention_seconds === undefined ? {} : {retentionSeconds:a.retention_seconds})
 });
 const multiOpts={...opts,retry_limit:z.number().int().min(0).max(10).default(0)};
-const definitionShape={definition:payload,input:payload.default({})};
+const definitionShape={definition:payload,input:z.record(z.unknown()).default({})};
 function multiData(a:{definition:Payload,input:Payload}){
   try{validateDefinition(a.definition);}catch(e){if(e instanceof DefinitionError)throw new QueueError(e.message);throw e;}
   return {definition:a.definition,input:a.input};
@@ -155,7 +155,7 @@ function createServer() {
   tool('delete_multi_step_task','Delete a Multi-step schedule; generated Jobs are unaffected.',{key},false,async a=>{await boss.unschedule(multiStepQueue,a.key);return {removed:true};});
   tool('list_multi_step_tasks','List Multi-step schedules.',{},true,async()=>({tasks:await boss.getSchedules(multiStepQueue)}));
   tool('get_multi_step_task','Read one Multi-step schedule.',{key},true,async a=>({task:await boss.getSchedule(multiStepQueue,a.key)??null}));
-  tool('get_multi_step_job','Read a Multi-step Job and result.',{id:z.string().uuid()},true,async a=>({job:await boss.getJobById(multiStepQueue,a.id)}));
+  tool('get_multi_step_job','Read a Multi-step Job and result.',{id:z.string().uuid()},true,async a=>({job:await boss.getJobById(multiStepQueue,a.id)??null}));
   return s;
 }
 const app=express();

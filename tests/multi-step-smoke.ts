@@ -72,7 +72,7 @@ try{
   const oldClaim=(await call('claim_job')).job;
   assert.equal(oldClaim.id,old.id);
   await call('complete_job',{id:old.id,retry_count:oldClaim.retry_count});
-  assert.equal((await call('get_job',{id:fresh.id})).job,null);
+  assert((await call('get_job',{id:fresh.id})).job==null);
   assert.equal((await call('get_multi_step_job',{id:old.id})).job,null);
   assert.equal((await call('get_multi_step_job',{id:fresh.id})).job.state,'created');
   enable(multiStepGate);

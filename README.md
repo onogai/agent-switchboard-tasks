@@ -4,7 +4,7 @@ Managed schema-v2 add-on. pg-boss 12.40.0 owns scheduling, queueing, retries, he
 
 ## Architecture
 
-Two application containers: `tasks` (queue and MCP/Worker APIs) and `tasksworker` (generic single-slot Executor calling one local Codex CLI adapter directly). Core manages the PostgreSQL allocation and credentials. Only Tasks receives the database and public MCP secrets. Both services receive a dedicated `workertoken`; the Worker receives its own private `codexhome` and `artifacts` mounts. No Runner HTTP listener or token, no third gate, no published ports. Read-only roots, non-root UID, dropped capabilities and private add-on network remain.
+The original execution path uses two application containers: `tasks` (queue and MCP/Worker APIs) and `tasksworker` (generic single-slot Executor calling one local Codex CLI adapter directly). Core manages the PostgreSQL allocation and credentials. Only Tasks receives the database and public MCP secrets. Both services receive a dedicated `workertoken`; the Worker receives its own private `codexhome` and `artifacts` mounts. No Runner HTTP listener or token, no third gate, no published ports. Read-only roots, non-root UID, dropped capabilities and private add-on network remain.
 
 The Worker uses authenticated POST `/worker/claim`, `/worker/heartbeat`, `/worker/complete`, `/worker/fail` on port 8776. These routes share the existing MCP operations and validation. The Worker credential cannot use public MCP or queue administration; the MCP token cannot authenticate to Worker REST. The runtime may access its own Worker token and settle or claim jobs. Runtime access to other tools is governed by its configured MCP grants. This is the accepted security boundary, not isolation of the runtime from the Worker.
 
