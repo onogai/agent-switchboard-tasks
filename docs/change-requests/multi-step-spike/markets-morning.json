@@ -1,0 +1,234 @@
+{
+  "document": {
+    "dsl": "1.0.3",
+    "namespace": "switchboard",
+    "name": "markets-morning",
+    "version": "0.1.0"
+  },
+  "do": [
+    {
+      "dates": {
+        "set": {
+          "date": "${ .date }",
+          "history_from": "${ .history_from }",
+          "report_from": "${ .report_from }"
+        },
+        "export": {
+          "as": "${ $context + {dates: .} }"
+        }
+      }
+    },
+    {
+      "reports": {
+        "call": "switchboard.mcp",
+        "with": {
+          "name": "knowledge_notes_query_pages",
+          "arguments": {
+            "prefix": "Finance/Movers",
+            "date_from": "${ $context.dates.report_from }",
+            "date_to": "${ $context.dates.date }",
+            "space": "reports",
+            "fields": [
+              "edition",
+              "message_id"
+            ],
+            "include_content": true,
+            "limit": 30,
+            "max_bytes": 16000
+          }
+        },
+        "export": {
+          "as": "${ $context + {reports: .} }"
+        }
+      }
+    },
+    {
+      "profile": {
+        "call": "switchboard.mcp",
+        "with": {
+          "name": "knowledge_notes_read_page",
+          "arguments": {
+            "page": "Wiki/Finance/Profile",
+            "space": "knowledge"
+          }
+        },
+        "export": {
+          "as": "${ $context + {profile: .} }"
+        }
+      }
+    },
+    {
+      "overview": {
+        "call": "switchboard.mcp",
+        "with": {
+          "name": "finance_market_data_get_market_overview",
+          "arguments": {}
+        },
+        "export": {
+          "as": "${ $context + {market: .} }"
+        }
+      }
+    },
+    {
+      "history": {
+        "call": "switchboard.mcp",
+        "with": {
+          "name": "finance_market_data_get_price_history_batch",
+          "arguments": {
+            "tickers": [
+              "EURUSD=X",
+              "^TNX",
+              "BZ=F",
+              "NVDA",
+              "MSFT",
+              "GOOG"
+            ],
+            "start_date": "${ $context.dates.history_from }",
+            "end_date": "${ $context.dates.date }"
+          }
+        },
+        "export": {
+          "as": "${ $context + {history: .} }"
+        }
+      }
+    },
+    {
+      "news": {
+        "call": "switchboard.mcp",
+        "with": {
+          "name": "rss_search_news",
+          "arguments": {
+            "searches": [
+              {
+                "query": "site:reuters.com (stocks OR markets OR bonds OR oil) when:1d"
+              },
+              {
+                "query": "site:bloomberg.com (stocks OR markets OR bonds OR oil) when:1d"
+              }
+            ],
+            "since": "24h",
+            "limit": 70
+          }
+        },
+        "export": {
+          "as": "${ $context + {news: .} }"
+        }
+      }
+    },
+    {
+      "analyst": {
+        "call": "switchboard.agent",
+        "with": {
+          "instructions": "Identify important movements and plausible documented catalysts. Use 1D from previous close, 1W from five sessions, yields in bps. Identify gaps and do not invent facts.",
+          "input": {
+            "profile": "${ $context.profile.content }",
+            "market": "${ $context.market }",
+            "history": "${ $context.history }",
+            "news": "${ $context.news }"
+          },
+          "enabled_tools": [
+            "rss_read_articles",
+            "rss_search_news",
+            "finance_market_data_get_price_history_batch"
+          ],
+          "session_mode": "fresh"
+        },
+        "output": {
+          "schema": {
+            "format": "json",
+            "document": {
+              "type": "object",
+              "properties": {
+                "analysis": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "analysis"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "export": {
+          "as": "${ $context + {analysis: .} }"
+        }
+      }
+    },
+    {
+      "editor": {
+        "call": "switchboard.agent",
+        "with": {
+          "instructions": "Compare the analysis with previous reports. Do not send an already archived morning edition. Send only material novelty. Produce escaped Ukrainian HTML and Markdown archive body.",
+          "input": {
+            "analysis": "${ $context.analysis.analysis }",
+            "reports": "${ $context.reports }",
+            "date": "${ $context.dates.date }"
+          },
+          "enabled_tools": [],
+          "session_mode": "fresh"
+        },
+        "output": {
+          "schema": {
+            "format": "json",
+            "document": {
+              "type": "object",
+              "properties": {
+                "notify": {
+                  "type": "boolean"
+                },
+                "report": {
+                  "type": "string"
+                },
+                "archive": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notify",
+                "report",
+                "archive"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "export": {
+          "as": "${ $context + {editor: .} }"
+        }
+      }
+    },
+    {
+      "deliver": {
+        "call": "switchboard.mcp",
+        "with": {
+          "name": "telegram_send",
+          "arguments": {
+            "destination": "news",
+            "parse_mode": "HTML",
+            "text": "${ $context.editor.report }"
+          }
+        },
+        "if": "${ $context.editor.notify == true }",
+        "export": {
+          "as": "${ $context + {delivery: .} }"
+        }
+      }
+    },
+    {
+      "archive": {
+        "call": "switchboard.mcp",
+        "with": {
+          "name": "knowledge_notes_create_wiki_page",
+          "arguments": {
+            "space": "reports",
+            "page": "${ \"Finance/Movers/\" + $context.dates.date + \"-morning\" }",
+            "idempotent": true,
+            "content": "${ \"---\\ndate: \" + $context.dates.date + \"\\nreport_type: market-movers\\nedition: morning\\ndestination: news\\nmessage_id: \" + ($context.delivery.message_ids[0] | tostring) + \"\\n---\\n\" + $context.editor.archive }"
+          }
+        },
+        "if": "${ $context.editor.notify == true }"
+      }
+    }
+  ]
+}

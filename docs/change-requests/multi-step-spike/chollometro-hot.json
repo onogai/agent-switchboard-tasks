@@ -1,0 +1,115 @@
+{
+  "document": {
+    "dsl": "1.0.3",
+    "namespace": "switchboard",
+    "name": "chollometro-hot",
+    "version": "0.1.0"
+  },
+  "do": [
+    {
+      "headlines": {
+        "call": "switchboard.mcp",
+        "with": {
+          "name": "rss_get_headlines",
+          "arguments": {
+            "sources": [
+              "chollometro-hot"
+            ],
+            "checkpoint": "chollometro-hot",
+            "since": "2h",
+            "include_description": true,
+            "include_timestamp": true,
+            "limit": 100
+          }
+        },
+        "export": {
+          "as": "${ $context + {batch: .} }"
+        }
+      }
+    },
+    {
+      "profile": {
+        "call": "switchboard.mcp",
+        "with": {
+          "name": "knowledge_notes_read_page",
+          "arguments": {
+            "page": "Wiki/Shopping/Profile",
+            "space": "knowledge"
+          }
+        },
+        "if": "${ $context.batch.count > 0 }",
+        "export": {
+          "as": "${ $context + {profile: .} }"
+        }
+      }
+    },
+    {
+      "analyze": {
+        "call": "switchboard.agent",
+        "with": {
+          "instructions": "Evaluate all deals using the profile; shortlist 3–5 candidates where available. Explain relevance, value, rarity and the final decision for each. Obtain article URLs and targeted deal details as needed. Return one escaped Ukrainian Telegram HTML report including rejected candidates. No independent market research.",
+          "input": {
+            "headlines": "${ $context.batch.sources }",
+            "count": "${ $context.batch.count }",
+            "profile": "${ $context.profile.content }"
+          },
+          "enabled_tools": [
+            "rss_read_articles",
+            "chollometro_get_deal"
+          ],
+          "session_mode": "fresh"
+        },
+        "output": {
+          "schema": {
+            "format": "json",
+            "document": {
+              "type": "object",
+              "properties": {
+                "report": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "report"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "if": "${ $context.batch.count > 0 }",
+        "export": {
+          "as": "${ $context + {analysis: .} }"
+        }
+      }
+    },
+    {
+      "deliver": {
+        "call": "switchboard.mcp",
+        "with": {
+          "name": "telegram_send",
+          "arguments": {
+            "destination": "shopping",
+            "parse_mode": "HTML",
+            "text": "${ $context.analysis.report }"
+          }
+        },
+        "if": "${ $context.batch.count > 0 }",
+        "export": {
+          "as": "${ $context + {delivery: .} }"
+        }
+      }
+    },
+    {
+      "ack": {
+        "call": "switchboard.mcp",
+        "with": {
+          "name": "rss_ack_headlines",
+          "arguments": {
+            "batch_id": "${ $context.batch.batch_id }"
+          }
+        },
+        "if": "${ $context.batch.batch_id != null }"
+      }
+    }
+  ]
+}

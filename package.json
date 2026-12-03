@@ -9,9 +9,12 @@
     "test": "node --test dist/tests/*.test.js tests/file-artifact-hook.test.mjs"
   },
   "dependencies": {
-    "pg-boss": "12.40.0",
     "@modelcontextprotocol/sdk": "1.26.0",
+    "@openworkflowspec/sdk": "1.0.3-alpha8",
+    "ajv": "8.20.0",
     "express": "5.1.0",
+    "jq-wasm": "3.0.0-jq-1.8.2",
+    "pg-boss": "12.40.0",
     "zod": "3.25.76"
   },
   "devDependencies": {

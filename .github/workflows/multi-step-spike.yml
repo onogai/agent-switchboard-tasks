@@ -1,0 +1,28 @@
+name: Multi-step compatibility spike
+on:
+  push:
+    branches: [feat/multi-step-executor]
+    paths:
+      - 'docs/change-requests/multi-step-spike/**'
+      - '.github/workflows/multi-step-spike.yml'
+permissions:
+  contents: read
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - name: Verify published dependencies and strict compilation
+        run: |
+          set -euo pipefail
+          cd docs/change-requests/multi-step-spike
+          npm view @openworkflowspec/sdk versions --json
+          npm install --no-audit --no-fund --save-exact @openworkflowspec/sdk@1.0.3-alpha8 jq-wasm@3.0.0-jq-1.8.2 typescript@5.8.3 @types/node@22.15.30
+          ./node_modules/.bin/tsc --strict --skipLibCheck --target ES2022 --module NodeNext --moduleResolution NodeNext --types node check.mts
+          node check.mjs

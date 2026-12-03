@@ -14,6 +14,7 @@ services:
       PGPASSWORD_FILE: /run/secrets/pgpassword
       MCP_TOKEN_FILE: /run/secrets/mcptoken
       WORKER_TOKEN_FILE: /run/secrets/workertoken
+      MULTI_STEP_WORKER_TOKEN_FILE: /run/secrets/multisteptoken
     volumes:
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/runtime"
@@ -31,6 +32,10 @@ services:
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/workertoken"
         target: /run/secrets/workertoken
+        read_only: true
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/multisteptoken"
+        target: /run/secrets/multisteptoken
         read_only: true
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/artifacts"
@@ -102,6 +107,59 @@ services:
       - "/codex/tmp:mode=0700,uid=${HOST_UID:?},gid=${HOST_GID:?}"
     cap_drop: [ALL]
     # Allow Codex's nested, unprivileged Bubblewrap sandbox only on the Worker.
+    security_opt:
+      - no-new-privileges:true
+      - apparmor=codex-security-container
+      - seccomp=./sandbox/codex-security-seccomp.json
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}
+
+  tasksstepworker:
+    build:
+      context: .
+      dockerfile: Dockerfile.runner
+      target: multi-step-runtime
+    init: true
+    user: "${HOST_UID:?}:${HOST_GID:?}"
+    restart: unless-stopped
+    depends_on:
+      tasks:
+        condition: service_healthy
+    environment:
+      HOME: /tmp
+      CODEX_HOME: /codex
+      ARTIFACTS_DIR: /artifacts
+      MULTI_STEP_WORKER_URL: "http://addon-${SWITCHBOARD_ADDON_INSTANCE}:8776/multi-step-worker"
+      MULTI_STEP_WORKER_TOKEN_FILE: /run/secrets/multisteptoken
+      CORE_MCP_TOKEN_FILE: /run/secrets/coretoken
+    volumes:
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/stepcodexhome"
+        target: /codex
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/stepartifacts"
+        target: /artifacts
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/multisteptoken"
+        target: /run/secrets/multisteptoken
+        read_only: true
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/coretoken"
+        target: /run/secrets/coretoken
+        read_only: true
+    networks:
+      addons:
+        aliases: ["addon-${SWITCHBOARD_ADDON_INSTANCE}-tasksstepworker"]
+    read_only: true
+    tmpfs:
+      - /tmp
+      - "/codex/tmp:mode=0700,uid=${HOST_UID:?},gid=${HOST_GID:?}"
+    cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
       - apparmor=codex-security-container

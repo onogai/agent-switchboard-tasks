@@ -10,6 +10,8 @@ import { z } from 'zod';
 import {databaseConfig,safeError,QueueError} from './db-config.js';
 import {queueBlock,claimBlockedPrefix} from './runtime-gate.js';
 import {artifactShape,getJobArtifact} from './job-artifacts.js';
+import {validateDefinition,DefinitionError} from './multi-step-definition.js';
+import {multiStepBlock} from './runtime-gate.js';
 
 function secret(name:string) {
   const value = readFileSync(requiredEnv(name), 'utf8').trim();
@@ -20,9 +22,11 @@ const fatal=(error:unknown):never=>{console.error('Tasks startup/runtime:',safeE
 process.on('unhandledRejection',fatal);
 process.on('uncaughtException',fatal);
 const token=secret('MCP_TOKEN_FILE'),workerToken=secret('WORKER_TOKEN_FILE');
-if(token===workerToken)fatal(Error('MCP and Worker credentials must differ'));
+const multiStepToken=secret('MULTI_STEP_WORKER_TOKEN_FILE');
+if(new Set([token,workerToken,multiStepToken]).size!==3)fatal(Error('MCP and Worker credentials must differ'));
 let boss:PgBoss;
 const queue = 'tasks2'; // persisted identity; do not rename
+const multiStepQueue = 'tasks3';
 try{
   boss=new PgBoss({...databaseConfig(),schedule:true,supervise:true,migrate:true});
   boss.on('error',error=>console.error('pg-boss:',safeError(error)));
@@ -31,6 +35,7 @@ try{
     retryLimit:1,heartbeatSeconds:600,expireInSeconds:3600,
     retentionSeconds:86400,deleteAfterSeconds:604800
   });
+  await boss.createQueue(multiStepQueue,{retryLimit:0,heartbeatSeconds:600,expireInSeconds:3600,retentionSeconds:86400,deleteAfterSeconds:604800});
 }catch(error){fatal(error);}
 let lastBlock:string|null=null;
 const requireClaim=()=>{
@@ -55,10 +60,16 @@ const jobOptions = (a:z.infer<z.ZodObject<typeof opts>>):SendOptions => ({
   ...(a.expire_in_seconds === undefined ? {} : {expireInSeconds:a.expire_in_seconds}),
   ...(a.retention_seconds === undefined ? {} : {retentionSeconds:a.retention_seconds})
 });
+const multiOpts={...opts,retry_limit:z.number().int().min(0).max(10).default(0)};
+const definitionShape={definition:payload,input:z.record(z.unknown()).default({})};
+function multiData(a:{definition:Payload,input:Payload}){
+  try{validateDefinition(a.definition);}catch(e){if(e instanceof DefinitionError)throw new QueueError(e.message);throw e;}
+  return {definition:a.definition,input:a.input};
+}
 const reply = (value:unknown) => ({content:[{type:'text' as const,text:JSON.stringify(value)}]});
 const key = z.string().min(1).max(100);
-const settle = async (fn:(name:string,id:{id:string,retryCount:number},data?:object)=>Promise<CommandResponse>, a:Attempt, data?:object) => {
-  const result = await fn(queue, {id:a.id,retryCount:a.retry_count}, ...(data === undefined ? [] : [data]));
+const settle = async (fn:(name:string,id:{id:string,retryCount:number},data?:object)=>Promise<CommandResponse>, a:Attempt, data?:object,queueName=queue) => {
+  const result = await fn(queueName, {id:a.id,retryCount:a.retry_count}, ...(data === undefined ? [] : [data]));
   if (result.affected !== 1) throw new QueueError('Attempt not accepted');
   return result;
 };
@@ -72,6 +83,11 @@ const failShape={...attempt,error:z.string().min(1)};
 const heartbeatJob=(a:Attempt)=>settle((name,id)=>boss.touch(name,id),a);
 const completeJob=(a:Attempt & {result:Payload})=>settle(boss.complete.bind(boss),a,a.result);
 const failJob=(a:Attempt & {error:string})=>settle(boss.fail.bind(boss),a,{error:a.error});
+const claimMultiStep=async()=>{
+  if(multiStepBlock())return {job:null};
+  const [j]=await boss.fetch<Payload>(multiStepQueue,{batchSize:1,includeMetadata:true});
+  return {job:j?{id:j.id,retry_count:j.retryCount,data:j.data,priority:j.priority,heartbeat_seconds:j.heartbeatSeconds,started_on:j.startedOn,expire_in_seconds:j.expireInSeconds}:null};
+};
 function createServer() {
   const s = new McpServer({name:'switchboard-tasks',version:'0.1.0'});
   const tool = <S extends z.ZodRawShape>(name:string, description:string, inputSchema:S, readOnlyHint:boolean, fn:(a:z.infer<z.ZodObject<S>>)=>Promise<unknown>|unknown) =>
@@ -124,6 +140,22 @@ function createServer() {
     return {jobs:rows.slice(0,a.limit),next_offset:rows.length>a.limit?a.offset+a.limit:null};
   });
   tool('get_job_artifact','Read a Job attempt artifact or native Codex session history. Paginate by line and line_byte_offset.',artifactShape,true,a=>getJobArtifact(a,async id=>!!await boss.getJobById(queue,id)));
+  tool('validate_definition','Validate a Multi-step Task Definition without enqueueing.',{definition:payload},true,a=>{
+    try{validateDefinition(a.definition);}catch(e){if(e instanceof DefinitionError)throw new QueueError(e.message);throw e;}
+    return {valid:true};
+  });
+  tool('create_multi_step_job','Enqueue a Multi-step Job.',{...definitionShape,...multiOpts},false,async a=>{
+    const id=await boss.send(multiStepQueue,multiData(a),jobOptions(a));
+    if(!id)throw new QueueError('Job not enqueued');return {id};
+  });
+  tool('upsert_multi_step_task','Create or replace a Multi-step schedule.',{key,cron:z.string().min(1),timezone:z.string().default('UTC'),missed:z.enum(['skip','once']).default('skip'),...definitionShape,...multiOpts},false,async a=>{
+    await boss.schedule(multiStepQueue,a.cron,multiData(a),{...jobOptions(a),key:a.key,tz:a.timezone,missed:a.missed});
+    return {task:await boss.getSchedule(multiStepQueue,a.key)};
+  });
+  tool('delete_multi_step_task','Delete a Multi-step schedule; generated Jobs are unaffected.',{key},false,async a=>{await boss.unschedule(multiStepQueue,a.key);return {removed:true};});
+  tool('list_multi_step_tasks','List Multi-step schedules.',{},true,async()=>({tasks:await boss.getSchedules(multiStepQueue)}));
+  tool('get_multi_step_task','Read one Multi-step schedule.',{key},true,async a=>({task:await boss.getSchedule(multiStepQueue,a.key)??null}));
+  tool('get_multi_step_job','Read a Multi-step Job and result.',{id:z.string().uuid()},true,async a=>({job:await boss.getJobById(multiStepQueue,a.id)??null}));
   return s;
 }
 const app=express();
@@ -152,8 +184,8 @@ app.post('/mcp',express.json({limit:'1mb'}),async(req,res)=>{
 app.all('/mcp',(_req,res)=>res.status(405).end());
 // Only these four routes accept the Worker credential; no MCP or admin dispatch.
 app.use('/worker',authorize(workerToken));
-const workerRoute=<S extends z.ZodRawShape>(path:string,shape:S,fn:(a:z.infer<z.ZodObject<S>>)=>Promise<unknown>)=>{
-  app.post('/worker/'+path,express.json({limit:'1mb'}),async(req,res)=>{
+const workerRoute=<S extends z.ZodRawShape>(path:string,shape:S,fn:(a:z.infer<z.ZodObject<S>>)=>Promise<unknown>,prefix='/worker/')=>{
+  app.post(prefix+path,express.json({limit:'1mb'}),async(req,res)=>{
     const parsed=z.object(shape).safeParse(req.body);
     if(!parsed.success)return res.status(400).json({error:'Invalid request'});
     try{res.json(await fn(parsed.data));}
@@ -164,6 +196,11 @@ workerRoute('claim',{},claimJob);
 workerRoute('heartbeat',attempt,heartbeatJob);
 workerRoute('complete',completeShape,completeJob);
 workerRoute('fail',failShape,failJob);
+app.use('/multi-step-worker',authorize(multiStepToken));
+workerRoute('claim',{},claimMultiStep,'/multi-step-worker/');
+workerRoute('heartbeat',attempt,a=>settle((name,id)=>boss.touch(name,id),a,undefined,multiStepQueue),'/multi-step-worker/');
+workerRoute('complete',completeShape,a=>settle(boss.complete.bind(boss),a,a.result,multiStepQueue),'/multi-step-worker/');
+workerRoute('fail',failShape,a=>settle(boss.fail.bind(boss),a,{error:a.error},multiStepQueue),'/multi-step-worker/');
 const rejectRequest:ErrorRequestHandler=(_error,_req,res,_next)=>{console.error('Tasks request rejected');if(!res.headersSent)res.status(400).json({error:'Invalid request'});};
 app.use(rejectRequest);
 const http=app.listen(8776,'0.0.0.0',()=>{
