@@ -192,4 +192,15 @@ The independent `tasksstepworker` consumes `tasks3` via `/multi-step-worker/*`; 
 
 Agent steps require explicit `instructions`, `enabled_tools` and inline JSON object `output.schema` (passed directly to Codex). Optional `input`, `model`, `reasoning_effort`, `file_artifacts`; session mode is fresh only. No `output.as` on agent steps; use a later `set` if needed. Configure login and, when needed, Switchboard MCP in the new Codex home. Agent launches directly without a readiness probe; no tools means no Switchboard MCP server. The managed requirements deny sandbox reads of `/run/secrets`. Agent artifacts are ordinary files under Job UUID/attempt/step index; no automatic recovery from artifacts. Place ACK steps after all required processing and delivery steps have succeeded; no transactional ACK or special handling.
 
-Fresh managed installation requires enabled unattended private Bearer and the new three-service manifest. Current Core rejects a changed service inventory on ordinary update of an existing installation. No upgrade procedure or production activation is part of Foundation; choose the operational installation approach before deployment. The standalone fixture uses a synthetic HTTP MCP endpoint, not actual Core or production credentials.
+Fresh managed installation requires enabled unattended private Bearer and the new three-service manifest. For an existing installation, run the one-off service expansion script described below. No production activation is part of development. The standalone fixture uses a synthetic HTTP MCP endpoint, not actual Core or production credentials.
+
+### One-off service expansion for an existing installation
+
+Only when the installed Tasks instance tracks an approved revision with the three-service manifest, obtain `scripts/expand-tasks-services.py` from that trusted revision (outside the installed Core checkout). From the installed Core checkout, run:
+
+```sh
+python3 /path/to/expand-tasks-services.py tasks           # dry run
+python3 /path/to/expand-tasks-services.py tasks --apply   # actual update
+```
+
+Optional `--snapshot` uses Core's existing cold snapshot before the update. The unattended private Bearer credential must already be enabled. The script allows only the exact Tasks service addition in Core's in-memory update function; it retains the normal lifecycle lock, manifest/Compose/ownership checks, additive secret and state provisioning, existing PostgreSQL allocation, metadata update and Registry refresh. It refuses incompatible Core code or an unexpected service inventory. No edits to Core source, no uninstall/reinstall, no database or task conversion. After a successful update, ordinary `./switchboard addon update tasks` works again. New tools remain subject to ordinary Registry review/grants.
