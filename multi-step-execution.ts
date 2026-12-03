@@ -11,12 +11,12 @@ function json(value:unknown):string{
   if(text===undefined||Buffer.byteLength(text)>maxBytes)throw new StepError('Step data exceeds supported JSON size');
   return text;
 }
-async function evaluate(value:unknown,input:unknown,context:unknown):Promise<unknown>{
+async function evaluate(value:unknown,input:unknown,context:unknown,jobId:string|null):Promise<unknown>{
   if(typeof value==='string'){
     const program=expression(value);
     if(program===undefined)return value;
     const jq=await (engine??=loadJq());
-    const result=jq.raw(json(input),program,['-c','--argjson','context',json(context)]);
+    const result=jq.raw(json(input),program,['-c','--argjson','context',json(context),'--argjson','job_id',json(jobId)]);
     if(result.exitCode!==0)throw new StepError('jq expression failed');
     const rows=result.stdout.split('\n').filter(Boolean);
     if(rows.length!==1)throw new StepError('jq expression must produce exactly one value');
@@ -25,12 +25,12 @@ async function evaluate(value:unknown,input:unknown,context:unknown):Promise<unk
   }
   if(Array.isArray(value)){
     const out:unknown[]=[];
-    for(const entry of value)out.push(await evaluate(entry,input,context));
+    for(const entry of value)out.push(await evaluate(entry,input,context,jobId));
     return out;
   }
   if(object(value)){
     const out:[string,unknown][]=[];
-    for(const [key,entry] of Object.entries(value))out.push([key,await evaluate(entry,input,context)]);
+    for(const [key,entry] of Object.entries(value))out.push([key,await evaluate(entry,input,context,jobId)]);
     return Object.fromEntries(out);
   }
   return value;
@@ -40,7 +40,7 @@ export type AgentRequest={index:number;name:string;config:AgentConfig;input:unkn
 export type AgentResult={output:unknown;usage:Record<string,number>};
 export type AgentCall=(request:AgentRequest)=>Promise<AgentResult>;
 export type ExecutionResult={output:unknown;steps:{name:string;status:'completed'|'skipped'}[];usage:Record<string,number>};
-export async function executeDefinition(raw:unknown,input:unknown,call:McpCall,signal:AbortSignal,deadline=Infinity,agent?:AgentCall):Promise<ExecutionResult>{
+export async function executeDefinition(raw:unknown,input:unknown,call:McpCall,signal:AbortSignal,deadline=Infinity,agent?:AgentCall,jobId:string|null=null):Promise<ExecutionResult>{
   const definition=validateDefinition(raw);
   const check=()=>{signal.throwIfAborted();if(Date.now()>=deadline)throw new StepError('Job deadline exceeded');};
   let current=input,context:unknown={};
@@ -52,25 +52,25 @@ export async function executeDefinition(raw:unknown,input:unknown,call:McpCall,s
     try{
       check();
       if(step.if!==undefined){
-        const condition=await evaluate(step.if,current,context);
+        const condition=await evaluate(step.if,current,context,jobId);
         check();
         if(typeof condition!=='boolean')throw new StepError('Condition must produce a boolean');
         if(!condition){steps.push({name,status:'skipped'});continue;}
       }
-      const selected=step.input?.from===undefined?current:await evaluate(step.input.from,current,context);
+      const selected=step.input?.from===undefined?current:await evaluate(step.input.from,current,context,jobId);
       let result:unknown;
-      if('set' in step)result=await evaluate(step.set,selected,context);
+      if('set' in step)result=await evaluate(step.set,selected,context,jobId);
       else if(step.call==='switchboard.agent'){
         if(!agent)throw new StepError('Agent Runner unavailable');
         const config=step.with as AgentConfig;
-        const input=config.input===undefined?null:await evaluate(config.input,selected,context);
+        const input=config.input===undefined?null:await evaluate(config.input,selected,context,jobId);
         json(input);check();
         const reply=await agent({index,name,config,input,schema:(step.output!.schema as {document:JsonObject}).document});
         result=reply.output;
         for(const [key,value] of Object.entries(reply.usage))usage[key]=(usage[key]??0)+value;
       }else{
         const binding=step.with as JsonObject;
-        const args=await evaluate(binding.arguments,selected,context);
+        const args=await evaluate(binding.arguments,selected,context,jobId);
         if(!object(args))throw new StepError('MCP arguments must be an object');
         json(args);
         check();
@@ -78,10 +78,10 @@ export async function executeDefinition(raw:unknown,input:unknown,call:McpCall,s
       }
       check();
       json(result);
-      current=step.output?.as===undefined?result:await evaluate(step.output.as,result,context);
+      current=step.output?.as===undefined?result:await evaluate(step.output.as,result,context,jobId);
       json(current);
       if(step.output?.schema!==undefined&&!outputValidator(step.output.schema,'output.schema')(current))throw new StepError('Output schema validation failed');
-      if(step.export?.as!==undefined){context=await evaluate(step.export.as,current,context);json(context);}
+      if(step.export?.as!==undefined){context=await evaluate(step.export.as,current,context,jobId);json(context);}
       check();
       steps.push({name,status:'completed'});
     }catch(error){

@@ -2,7 +2,7 @@
 
 **Revision:** 3  
 **Date:** 2026-12-03  
-**Status:** Stage 2 Agent Steps implementation; Stage 0 and Foundation CI passed  
+**Status:** Stage 3 Chollometro definition and isolated acceptance fixture; Stage 0–2 CI passed  
 **Architecture:** [Multi-step Task Execution](multi-step-executor.md)  
 **Baseline:** `8d06b1d1ba36c3a717c3abcdf5a4c918925761af`
 
@@ -69,6 +69,8 @@ Place acknowledgement steps after all required processing and delivery steps hav
 ## 3. Chollometro acceptance
 
 Use the existing `chollometro-hot` Task as a baseline, without changing production. Read RSS with its existing checkpoint and parameters; only read Shopping Profile for a nonempty successful batch. Agent evaluates all entries, shortlists 3–5 where appropriate and may use allowed article/deal tools for targeted research. Fixed delivery to shopping and ACK are deterministic steps. A nonempty processed batch gets the required report even when no recommendation is made. Empty batch needs neither Knowledge nor agent nor Telegram; ACK an empty batch if its contract requires it. Delivery failure/unknown result must not ACK.
+
+The complete schedule request is `examples/chollometro-hot.json`. Verify its real control flow in standalone CI with isolated MCP data and fake Codex; production Task and checkpoint remain untouched. The only required runtime addition is `$job_id` for explicit Activity correlation in deterministic calls. Real model comparison remains an acceptance check.
 
 Compare current and multi-step behavior using equivalent inputs: turns, input/output/cached tokens, model time, report quality and external effects. Do not require a fixed percentage saving.
 

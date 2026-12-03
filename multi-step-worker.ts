@@ -41,7 +41,7 @@ async function run(job:ClaimedJob){
   const mcp=privateMcp(core,coreToken,abort.signal,deadline);
   let result:Payload|undefined,error:string|undefined;
   try{
-    result=await executeDefinition(job.data.definition,job.data.input??{},mcp.call,abort.signal,deadline,request=>runAgent(request,{jobId:job.id,attempt:job.retry_count,deadline,signal:abort.signal,home,artifacts,binary}));
+    result=await executeDefinition(job.data.definition,job.data.input??{},mcp.call,abort.signal,deadline,request=>runAgent(request,{jobId:job.id,attempt:job.retry_count,deadline,signal:abort.signal,home,artifacts,binary}),job.id.replaceAll('-',''));
   }catch(e){
     error=abort.signal.aborted?'Job aborted or deadline exceeded':e instanceof DefinitionError||e instanceof StepError?e.message:'Execution failed';
   }finally{

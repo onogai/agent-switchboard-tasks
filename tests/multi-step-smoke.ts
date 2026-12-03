@@ -14,6 +14,16 @@ const fixtureToken='disposable-fixture-core-token-not-production';
 const app=express();
 let readCount=0,ackCount=0,profileCount=0,updateCount=0;
 let rejectUpdate=false;
+// Real public names and result shapes, isolated synthetic data only.
+let scenario='success';
+let shoppingCalls:string[]=[];
+let shoppingJobId:string|undefined;
+const batchId='1'.repeat(32);
+const shoppingArgs={_task_id:z.string().regex(/^[a-f0-9]{32}$/)};
+function recordShopping(name:string,id:string){
+  shoppingJobId??=id;assert.equal(id,shoppingJobId);shoppingCalls.push(name);
+}
+const textReply=(value:object)=>({structuredContent:value as Record<string,unknown>,content:[{type:'text' as const,text:JSON.stringify(value)}]});
 app.post('/mcp',express.json(),async(req,res)=>{
   if(req.get('authorization')!=='Bearer '+fixtureToken||req.get('x-switchboard-tool-mode')!=='direct'||req.get('mcp-session-id')){res.status(401).end();return;}
   const server=new McpServer({name:'private-core-fixture',version:'1.0.0'});
@@ -34,6 +44,32 @@ app.post('/mcp',express.json(),async(req,res)=>{
     assert.equal(a.content,'revised profile');assert.equal(a.etag,'fixture-etag');
     if(rejectUpdate)return {isError:true,content:[{type:'text' as const,text:'fixture update failed'}]};
     updateCount++;return {content:[{type:'text' as const,text:'{"ok":true}'}]};
+  });
+  server.registerTool('rss_get_headlines',{inputSchema:{...shoppingArgs,sources:z.array(z.string()),checkpoint:z.string(),since:z.string(),include_description:z.boolean(),include_timestamp:z.boolean(),limit:z.number()}},async a=>{
+    recordShopping('rss',a._task_id);
+    assert.deepEqual(a.sources,['chollometro-hot']);assert.equal(a.checkpoint,'chollometro-hot');assert.equal(a.since,'2h');
+    assert.equal(a.include_description,true);assert.equal(a.include_timestamp,true);assert.equal(a.limit,100);
+    if(scenario==='rss-error')return textReply({count:0,sources:{},has_more:false,errors:{'chollometro-hot':'fixture failure'}});
+    if(scenario==='empty'||scenario==='empty-ack')return textReply({count:0,sources:{},has_more:false,...(scenario==='empty-ack'?{batch_id:batchId}:{})});
+    return textReply({count:1,sources:{Chollometro:[[23,'Fixture headphones','20 EUR',1796299200]]},has_more:true,batch_id:batchId});
+  });
+  server.registerTool('knowledge_notes_read_page',{inputSchema:{...shoppingArgs,page:z.string(),space:z.string()}},async a=>{
+    recordShopping('profile',a._task_id);
+    assert.equal(a.page,'Wiki/Shopping/Profile');assert.equal(a.space,'knowledge');
+    if(scenario==='profile-error')return {isError:true,content:[{type:'text' as const,text:'fixture failure'}]};
+    return textReply({page:a.page,content:scenario,etag:'fixture-etag'});
+  });
+  server.registerTool('telegram_send',{inputSchema:{...shoppingArgs,destination:z.string(),parse_mode:z.string(),text:z.string()}},async a=>{
+    recordShopping('delivery',a._task_id);
+    assert.equal(a.destination,'shopping');assert.equal(a.parse_mode,'HTML');assert.equal(a.text,'<b>Fixture</b> · ❌ не варто');
+    if(scenario==='delivery-unknown'||scenario==='delivery-partial'||scenario==='delivery-failed')
+      return textReply({status:scenario.slice('delivery-'.length),message_ids:scenario==='delivery-partial'?['42']:[]});
+    if(scenario==='delivery-no-id')return textReply({status:'accepted',message_ids:[]});
+    return textReply({status:'accepted',message_ids:['42']});
+  });
+  server.registerTool('rss_ack_headlines',{inputSchema:{...shoppingArgs,batch_id:z.string()}},async a=>{
+    recordShopping('ack',a._task_id);assert.equal(a.batch_id,batchId);
+    return textReply({acknowledged:scenario!=='ack-failed'});
   });
   const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
   res.on('close',()=>void server.close().catch(()=>{}));
@@ -121,6 +157,35 @@ try{
   await submit({empty:false,fail_agent:false},'failed');
   assert.equal(updateCount,1);assert.equal(ackCount,2);
   console.log('PASS Multi-step two fresh agent calls, usage, empty Inbox, failed agent/update without ACK');
+  const task=JSON.parse(readFileSync(new URL('./chollometro-hot.json',import.meta.url),'utf8'));
+  assert.deepEqual(await call('validate_definition',{definition:task.definition}),{valid:true});
+  // Admit the actual schedule contract, without allowing it to fire.
+  await call('upsert_multi_step_task',{...task,cron:'0 0 1 1 *'});
+  await call('delete_multi_step_task',{key:task.key});
+  async function shopping(mode:string,state:string,expected:string[]){
+    scenario=mode;shoppingCalls=[];shoppingJobId=undefined;
+    const {id}=await call('create_multi_step_job',{definition:task.definition,retry_limit:0});
+    const result=await wait(id,state);
+    assert.deepEqual(shoppingCalls,expected,mode);
+    assert.equal(shoppingJobId,id.replaceAll('-',''));
+    return result;
+  }
+  const emptyShopping=await shopping('empty','completed',['rss']);
+  assert.deepEqual(emptyShopping.output.usage,{});
+  assert.deepEqual(emptyShopping.output.output,{count:0,candidate_count:0,selected_count:0,message_ids:[],batch_id:null,acknowledged:false,has_more:false,report:null});
+  const emptyAck=await shopping('empty-ack','completed',['rss','ack']);
+  assert.equal(emptyAck.output.output.acknowledged,true);assert.deepEqual(emptyAck.output.usage,{});
+  const successShopping=await shopping('success','completed',['rss','profile','delivery','ack']);
+  assert.deepEqual(successShopping.output.output,{count:1,candidate_count:1,selected_count:0,message_ids:['42'],batch_id:batchId,acknowledged:true,has_more:true,report:'<b>Fixture</b> · ❌ не варто'});
+  assert.deepEqual(successShopping.output.usage,{input_tokens:10,cached_input_tokens:5,output_tokens:2});
+  await shopping('rss-error','failed',['rss']);
+  await shopping('profile-error','failed',['rss','profile']);
+  await shopping('agent-error','failed',['rss','profile']);
+  await shopping('agent-invalid-count','failed',['rss','profile']);
+  for(const mode of ['delivery-unknown','delivery-partial','delivery-failed','delivery-no-id'])
+    await shopping(mode,'failed',['rss','profile','delivery']);
+  await shopping('ack-failed','failed',['rss','profile','delivery','ack']);
+  console.log('PASS actual Chollometro Task Definition: one agent, zero recommendations delivered, empty/ACK paths, source/profile/analysis/delivery failures, correlation');
 }finally{
   enable(multiStepGate);
   await c.close();

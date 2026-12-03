@@ -1,0 +1,259 @@
+{
+  "key": "chollometro-hot",
+  "cron": "18 * * * *",
+  "timezone": "Europe/Madrid",
+  "missed": "skip",
+  "priority": 3,
+  "retry_limit": 0,
+  "expire_in_seconds": 3540,
+  "definition": {
+    "document": {
+      "dsl": "1.0.3",
+      "namespace": "switchboard",
+      "name": "chollometro-hot",
+      "version": "0.1.0",
+      "title": "Chollometro · Hot Deals"
+    },
+    "do": [
+      {
+        "headlines": {
+          "call": "switchboard.mcp",
+          "with": {
+            "name": "rss_get_headlines",
+            "arguments": {
+              "sources": [
+                "chollometro-hot"
+              ],
+              "checkpoint": "chollometro-hot",
+              "since": "2h",
+              "include_description": true,
+              "include_timestamp": true,
+              "limit": 100,
+              "_task_id": "${ $job_id }"
+            }
+          },
+          "output": {
+            "schema": {
+              "format": "json",
+              "document": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "sources": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "minItems": 4
+                      }
+                    }
+                  },
+                  "has_more": {
+                    "type": "boolean"
+                  },
+                  "batch_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "errors": {
+                    "type": "object",
+                    "maxProperties": 0
+                  }
+                },
+                "required": [
+                  "count",
+                  "sources",
+                  "has_more"
+                ],
+                "additionalProperties": true
+              }
+            },
+            "as": "${ if ((.count > 0) and ((.batch_id | type) != \"string\")) then error(\"missing batch ID\") else . end }"
+          },
+          "export": {
+            "as": "${ $context + {batch: .} }"
+          }
+        }
+      },
+      {
+        "profile": {
+          "if": "${ $context.batch.count > 0 }",
+          "call": "switchboard.mcp",
+          "with": {
+            "name": "knowledge_notes_read_page",
+            "arguments": {
+              "page": "Wiki/Shopping/Profile",
+              "space": "knowledge",
+              "_task_id": "${ $job_id }"
+            }
+          },
+          "output": {
+            "as": "${ .content }",
+            "schema": {
+              "format": "json",
+              "document": {
+                "type": "string"
+              }
+            }
+          },
+          "export": {
+            "as": "${ $context + {profile: .} }"
+          }
+        }
+      },
+      {
+        "analyze": {
+          "if": "${ $context.batch.count > 0 }",
+          "call": "switchboard.agent",
+          "with": {
+            "instructions": "МЕТА\nТи — персональний мисливець за вигідними пропозиціями Chollometro. Знаходь можливості, які варто показати користувачу, а не вирішуй за нього, чи купувати. Краще показати рідкісну релевантну знижку із застереженням, ніж пропустити її через неповний опис.\n\nКРИТЕРІЇ\nОцінюй кожну пропозицію за трьома факторами:\n• Зацікавленість: відповідність Wiki/Shopping/Profile, актуальність потреби, цінові орієнтири. Враховуй рівень interest; навіть low — явний інтерес, а не відсутність інтересу.\n• Реальна вигода: оцінюй привабливість поточної ціни, правдоподібність заявленої знижки та відповідність ціновому орієнтиру профілю. Спирайся на дані оголошення та власні знання про товари, бренди, їх позиціонування й типові ціни. За наявності заявленої старої ціни можеш обчислити знижку від неї; не видавай її за встановлену ринкову ціну.\n• Рідкісність: на основі власних знань оцінюй, наскільки незвично вигідною є така ціна для цієї моделі, бренду або категорії та наскільки часто трапляються подібні знижки.\nВигода й рідкісність — експертні оцінки на основі доступних даних і загальних знань моделі, а не завдання на незалежне дослідження ринку. Роби обґрунтовані приблизні висновки; не вигадуй точних ринкових цін, статистики чи історії акцій. Називай заявлену знижку заявленою. Не повторюй стандартних застережень про відсутність незалежної перевірки або історії цін; зазначай невизначеність лише якщо вона істотно впливає на оцінку конкретної пропозиції.\nФактори компенсують один одного: для актуального пошуку достатньо помірної вигоди, для слабкого інтересу потрібна сильна або рідкісна знижка, поза профілем — виняткова практична цінність. Релевантний товар за винятково низькою ціною має пріоритет над звичайними акціями на побутові товари. Температура — допоміжний сигнал. Непідтверджені розмір, комфорт, купон, доставка чи доступність — застереження, а не автоматичне відхилення. Відхиляй, якщо є конкретна причина вважати пропозицію нерелевантною, нецікавою, недоступною або недостовірною, чи бракує даних навіть для обґрунтованої оцінки вигоди. Не вигадуй даних і не плутай відсутність підтвердження з підтвердженою невідповідністю.\n\nАНАЛІЗ\nОціни весь batch, обери 3–5 найперспективніших кандидатів (усіх, якщо менше трьох). Це shortlist для аналізу, не квота рекомендацій. Пакетно отримай URL: rss_read_articles(ids=[...],max_chars_per_article=500,max_total_chars=2000). RSS-опис — основні дані; валідний URL із \"No readable article text\" придатний. За потреби уточнюй істотні умови через chollometro_get_deal(threadId=ID з кінця URL Chollometro, не RSS id), послідовно. При тимчасовій помилці ініціалізації сесії повтори цей виклик один раз. Не проводь незалежного пошуку ринкових цін чи історії знижок. Використовуй лише RSS, профіль, власні знання та за потреби деталі самої пропозиції; без інших Knowledge-сторінок чи власного baseline.\n\nДля кожного кандидата коротко поясни, чому він потрапив до shortlist (релевантність, вигода, рідкісність за наявними даними та власними знаннями) та остаточне рішення: варто показати чи ні, з конкретною причиною й істотними застереженнями. Без квоти остаточних рекомендацій.\n\nЗВІТ\nСформуй один український HTML-звіт (поле report): 🛒 <b>Chollometro</b> · переглянуто N (усі RSS елементи) · кандидатів K · варто показати M. Для кожного з K: клікабельна назва (підтверджений URL, інакше звичайний текст), ціна · магазин · температура, короткі зв’язні речення «Чому кандидат» і «Рішення» (✅ варто показати / ❌ не варто). Включай відхилених навіть якщо M=0. Екрануй HTML. \nПоверни JSON: report, candidate_count (K), selected_count (M), error (null при успіху). При системній помилці обробки поверни error з короткою причиною, report=\"\", candidate_count=0, selected_count=0. Неповні дані окремої пропозиції не є системною помилкою. Нічого не надсилай і не підтверджуй: доставку та ACK виконує Executor.",
+            "input": {
+              "headlines": "${ $context.batch.sources }",
+              "count": "${ $context.batch.count }",
+              "profile": "${ $context.profile }"
+            },
+            "enabled_tools": [
+              "rss_read_articles",
+              "chollometro_get_deal"
+            ],
+            "session_mode": "fresh"
+          },
+          "output": {
+            "schema": {
+              "format": "json",
+              "document": {
+                "type": "object",
+                "properties": {
+                  "report": {
+                    "type": "string"
+                  },
+                  "candidate_count": {
+                    "type": "integer"
+                  },
+                  "selected_count": {
+                    "type": "integer"
+                  },
+                  "error": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "report",
+                  "candidate_count",
+                  "selected_count",
+                  "error"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "export": {
+            "as": "${ $context + {analysis: .} }"
+          }
+        }
+      },
+      {
+        "deliver": {
+          "if": "${ $context.batch.count > 0 }",
+          "call": "switchboard.mcp",
+          "with": {
+            "name": "telegram_send",
+            "arguments": {
+              "destination": "shopping",
+              "parse_mode": "HTML",
+              "text": "${ if ($context.analysis.error != null or ($context.analysis.report | length) == 0 or $context.analysis.candidate_count < ([3,$context.batch.count] | min) or $context.analysis.candidate_count > ([5,$context.batch.count] | min) or $context.analysis.selected_count < 0 or $context.analysis.selected_count > $context.analysis.candidate_count) then error(\"invalid analysis\") else $context.analysis.report end }",
+              "_task_id": "${ $job_id }"
+            }
+          },
+          "output": {
+            "schema": {
+              "format": "json",
+              "document": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "const": "accepted"
+                  },
+                  "message_ids": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "required": [
+                  "status",
+                  "message_ids"
+                ],
+                "additionalProperties": true
+              }
+            },
+            "as": "${ {status,message_ids} }"
+          },
+          "export": {
+            "as": "${ $context + {delivery: .} }"
+          }
+        }
+      },
+      {
+        "ack": {
+          "if": "${ $context.batch.batch_id != null }",
+          "call": "switchboard.mcp",
+          "with": {
+            "name": "rss_ack_headlines",
+            "arguments": {
+              "batch_id": "${ $context.batch.batch_id }",
+              "_task_id": "${ $job_id }"
+            }
+          },
+          "output": {
+            "schema": {
+              "format": "json",
+              "document": {
+                "type": "object",
+                "properties": {
+                  "acknowledged": {
+                    "type": "boolean",
+                    "const": true
+                  }
+                },
+                "required": [
+                  "acknowledged"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "export": {
+            "as": "${ $context + {ack: .} }"
+          }
+        }
+      },
+      {
+        "result": {
+          "set": {
+            "count": "${ $context.batch.count }",
+            "candidate_count": "${ $context.analysis.candidate_count // 0 }",
+            "selected_count": "${ $context.analysis.selected_count // 0 }",
+            "message_ids": "${ $context.delivery.message_ids // [] }",
+            "batch_id": "${ $context.batch.batch_id // null }",
+            "acknowledged": "${ $context.ack.acknowledged // false }",
+            "has_more": "${ $context.batch.has_more }",
+            "report": "${ $context.analysis.report // null }"
+          }
+        }
+      }
+    ]
+  }
+}
