@@ -231,8 +231,10 @@ dc exec -T tasks node queue-control.js enable
 dc exec -T tasks node smoke.js --fresh-queue
 dc exec -T tasks node /app/tests/multi-step-smoke.js
 # Fresh agent invocations have separate persistent logs; failed attempts retain theirs.
-test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name metadata.json | wc -l)" -eq 5
-test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name final.json | wc -l)" -eq 4
+# Feedback: 5 metadata, 4 final. Chollometro: 8 metadata, 8 final
+# (success, two analysis rejections, four delivery rejections, ACK rejection).
+test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name metadata.json | wc -l)" -eq 13
+test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name final.json | wc -l)" -eq 12
 echo 'PASS automatic Queue startup, persistent pause and active settlement'
 dc exec -T tasksworker node --check auth.js
 dc exec -T tasksworker sh -ec 'test -w /codex/tmp; ln -s /app/worker.js /codex/tmp/snapshot-helper; test -L /codex/tmp/snapshot-helper'
