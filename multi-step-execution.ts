@@ -1,4 +1,5 @@
 import {loadJq} from 'jq-wasm';
+import {convertHtml} from './file-artifact-hook.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -68,6 +69,13 @@ export async function executeDefinition(raw:unknown,input:unknown,call:McpCall,s
         const reply=await agent({index,name,config,input,schema:(step.output!.schema as {document:JsonObject}).document});
         result=reply.output;
         for(const [key,value] of Object.entries(reply.usage))usage[key]=(usage[key]??0)+value;
+      }else if(step.call==='switchboard.convert_html'){
+        const binding=step.with as JsonObject;
+        const html=await evaluate(binding.html,selected,context,jobId);
+        if(typeof html!=='string')throw new StepError('HTML conversion requires a string');
+        json(html);check();
+        try{result=convertHtml(html,binding.mode as 'markdown'|'text');}
+        catch{throw new StepError('HTML conversion failed');}
       }else{
         const binding=step.with as JsonObject;
         const args=await evaluate(binding.arguments,selected,context,jobId);

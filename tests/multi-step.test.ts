@@ -60,3 +60,20 @@ test('agent configuration requires a fresh session, explicit tools and direct ou
   assert.throws(()=>validateDefinition(def({a:{...agent,output:undefined}})),/schema/);
   assert.throws(()=>validateDefinition(def({a:{...agent,output:{...output,as:expr('.')}}})),/subsequent set/);
 });
+
+test('HTML conversion is local, strict, and passes Markdown to the next MCP call',async()=>{
+  const html='<b>Title &amp; facts</b>\n\n<a href="https://example.com">Source</a>';
+  const calls:unknown[]=[];
+  const d=def(
+    {convert:{call:'switchboard.convert_html',with:{html:expr('.report'),mode:'markdown'},export:{as:expr('{markdown: .}')}}},
+    {archive:{call:'switchboard.mcp',with:{name:'archive',arguments:{content:expr('$context.markdown')}}}}
+  );
+  await executeDefinition(d,{report:html},async(name,args)=>{calls.push({name,args});return {};},signal());
+  assert.deepEqual(calls,[{name:'archive',args:{content:'Title & facts\n\n[Source](<https://example.com>)'}}]);
+  for(const report of [null,42,'<script>invalid</script>']){
+    await assert.rejects(executeDefinition(d,{report},async()=>assert.fail('external call after failed conversion'),signal()),/HTML conversion/);
+  }
+  assert.throws(()=>validateDefinition(def({convert:{call:'switchboard.convert_html',with:{html:expr('.'),mode:'unknown'}}})),/expected markdown or text/);
+  const plain=await executeDefinition(def({convert:{call:'switchboard.convert_html',with:{html,mode:'text'}}}),{},async()=>assert.fail('unexpected external call'),signal());
+  assert.equal(plain.output,'Title & facts\n\nSource');
+});

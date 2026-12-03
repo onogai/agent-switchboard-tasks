@@ -101,7 +101,14 @@ export function validateDefinition(raw:unknown):Definition{
       if(schema.document?.type!=='object')reject(path+'.output.schema','agent output must be a JSON object');
       continue;
     }
-    if(step.call!=='switchboard.mcp')reject(path+'.call','unsupported binding; expected switchboard.mcp or switchboard.agent');
+    if(step.call==='switchboard.convert_html'){
+      const args=fields(step.with,['html','mode'],path+'.with');
+      if(typeof args.html!=='string')reject(path+'.with.html','expected HTML string or expression');
+      if(args.mode!=='markdown'&&args.mode!=='text')reject(path+'.with.mode','expected markdown or text');
+      template(args.html,path+'.with.html');
+      continue;
+    }
+    if(step.call!=='switchboard.mcp')reject(path+'.call','unsupported binding; expected switchboard.mcp, switchboard.agent or switchboard.convert_html');
     const args=fields(step.with,['name','arguments'],path+'.with');
     if(typeof args.name!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(args.name))reject(path+'.with.name','expected static MCP tool name');
     if(!object(args.arguments)&&(typeof args.arguments!=='string'||!expression(args.arguments)))reject(path+'.with.arguments','expected object or expression');

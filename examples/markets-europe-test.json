@@ -1,0 +1,301 @@
+{
+  "definition": {
+    "do": [
+      {
+        "initialize": {
+          "set": "${ . }",
+          "export": {
+            "as": "${ {config: .} }"
+          }
+        }
+      },
+      {
+        "history": {
+          "call": "switchboard.mcp",
+          "with": {
+            "name": "knowledge_notes_query_pages",
+            "arguments": {
+              "limit": 30,
+              "space": "reports",
+              "fields": [
+                "edition",
+                "message_id"
+              ],
+              "prefix": "Finance/Movers",
+              "date_to": "${ $context.config.date }",
+              "_task_id": "${ $job_id }",
+              "date_from": "${ $context.config.report_from }",
+              "max_bytes": 16000,
+              "include_content": true
+            }
+          },
+          "export": {
+            "as": "${ $context + {history: .} }"
+          }
+        }
+      },
+      {
+        "profile": {
+          "call": "switchboard.mcp",
+          "with": {
+            "name": "knowledge_notes_read_page",
+            "arguments": {
+              "page": "Wiki/Finance/Profile",
+              "space": "knowledge",
+              "_task_id": "${ $job_id }"
+            }
+          },
+          "export": {
+            "as": "${ $context + {profile: .} }"
+          },
+          "output": {
+            "as": "${ .content }"
+          }
+        }
+      },
+      {
+        "overview": {
+          "call": "switchboard.mcp",
+          "with": {
+            "name": "finance_market_data_get_market_overview",
+            "arguments": {
+              "_task_id": "${ $job_id }"
+            }
+          },
+          "export": {
+            "as": "${ $context + {overview: .} }"
+          }
+        }
+      },
+      {
+        "prices": {
+          "call": "switchboard.mcp",
+          "with": {
+            "name": "finance_market_data_get_price_history_batch",
+            "arguments": {
+              "tickers": "${ $context.config.tickers }",
+              "_task_id": "${ $job_id }",
+              "start_date": "${ $context.config.history_from }"
+            }
+          },
+          "export": {
+            "as": "${ $context + {prices: .} }"
+          }
+        }
+      },
+      {
+        "reuters": {
+          "call": "switchboard.mcp",
+          "with": {
+            "name": "rss_search_news",
+            "arguments": {
+              "limit": 35,
+              "query": "site:reuters.com (stocks OR markets OR bonds OR oil) when:1d",
+              "since": "24h",
+              "_task_id": "${ $job_id }",
+              "include_timestamp": true
+            }
+          },
+          "export": {
+            "as": "${ $context + {reuters: .} }"
+          }
+        }
+      },
+      {
+        "bloomberg": {
+          "call": "switchboard.mcp",
+          "with": {
+            "name": "rss_search_news",
+            "arguments": {
+              "limit": 35,
+              "query": "site:bloomberg.com (stocks OR markets OR bonds OR oil) when:1d",
+              "since": "24h",
+              "_task_id": "${ $job_id }",
+              "include_timestamp": true
+            }
+          },
+          "export": {
+            "as": "${ $context + {bloomberg: .} }"
+          }
+        }
+      },
+      {
+        "analyze": {
+          "call": "switchboard.agent",
+          "with": {
+            "input": "${ $context | {config,history,profile,overview,prices,reuters,bloomberg} }",
+            "instructions": "Підготуй український Global Markets огляд на основі переданого набору даних. Це одноразовий тест нової Definition. Фокус із config; не називай поточний момент відкриттям Європи, якщо воно вже минуло. Укажи фактичні часові мітки та статус сесій, не видавай незавершену денну свічку за закриття. Порівняй із попередніми випусками; історія truncated або недоступна — явно зазнач. Враховуй Finance Profile (AI, pharma, watchlist і пороги); він не портфель. Визнач глобальні та європейські суттєві рухи. Для 1D використовуй попереднє торгове закриття, 1W — п'ять торгових сесій назад; ^TNX у базисних пунктах. Уточнюй відсутні або суперечливі значення через Finance MCP лише за потреби; не замінюй прогалини нулями. EURIBOR і DE yields не підтримуються. Дані Finance overview можуть бути лише США; використай європейську історію, уточни quote за потреби. Причини тільки на основі Reuters/Bloomberg RSS; якщо 429 чи порожній результат, явно познач і не вигадуй причин. Максимум один адресний пошук за потреби; статті лише для істотного уточнення. Не переказуй заголовки як установлену причинність. Не дублюй попереднє без новизни. Якщо є суттєвий рух або важливий новий факт — publish=true; якщо основні дані непридатні — error з конкретною причиною. Формат HTML Telegram: <b>Global Markets · HH:mm</b>, <b>Головне</b> 1–2 речення, <b>Ринковий пульс</b> компактно, головні movers/сектори/каталізатори з величиною, періодом, джерелом. Лише підтримувані Telegram HTML теги, екрануй спецсимволи; посилання тільки перевірені. Не надсилай і не архівуй нічого сам. Поверни лише структурований JSON; для publish=false report_html порожній.",
+            "session_mode": "fresh",
+            "enabled_tools": [
+              "finance_market_data_get_quote",
+              "finance_market_data_get_price_history_batch",
+              "rss_search_news",
+              "rss_read_articles"
+            ]
+          },
+          "export": {
+            "as": "${ $context + {analysis: .} }"
+          },
+          "output": {
+            "schema": {
+              "format": "json",
+              "document": {
+                "type": "object",
+                "required": [
+                  "publish",
+                  "reason",
+                  "report_html",
+                  "error"
+                ],
+                "properties": {
+                  "error": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "publish": {
+                    "type": "boolean"
+                  },
+                  "report_html": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      },
+      {
+        "check": {
+          "set": "${ if $context.analysis.error != null then error(\"analysis failed\") elif $context.analysis.publish and (($context.analysis.report_html | length) == 0) then error(\"empty report\") else $context.analysis end }"
+        }
+      },
+      {
+        "convert": {
+          "if": "${ $context.analysis.publish }",
+          "call": "switchboard.convert_html",
+          "with": {
+            "html": "${ $context.analysis.report_html }",
+            "mode": "markdown"
+          },
+          "output": {
+            "schema": {
+              "format": "json",
+              "document": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "export": {
+            "as": "${ $context + {archive_body: .} }"
+          }
+        }
+      },
+      {
+        "deliver": {
+          "if": "${ $context.analysis.publish }",
+          "call": "switchboard.mcp",
+          "with": {
+            "name": "telegram_send",
+            "arguments": {
+              "text": "${ \"<b>[Multi-step · Europe test v2]</b>\\n\" + $context.analysis.report_html }",
+              "_task_id": "${ $job_id }",
+              "parse_mode": "HTML",
+              "destination": "news"
+            }
+          },
+          "export": {
+            "as": "${ $context + {delivery: .} }"
+          },
+          "output": {
+            "as": "${ {status,message_ids} }",
+            "schema": {
+              "format": "json",
+              "document": {
+                "type": "object",
+                "required": [
+                  "status",
+                  "message_ids"
+                ],
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "const": "accepted"
+                  },
+                  "message_ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 1
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      },
+      {
+        "archive": {
+          "if": "${ $context.analysis.publish }",
+          "call": "switchboard.mcp",
+          "with": {
+            "name": "knowledge_notes_create_wiki_page",
+            "arguments": {
+              "page": "${ \"Finance/Movers-Multi-step/\" + $context.config.date + \"-europe-test-\" + $job_id }",
+              "space": "reports",
+              "content": "${ \"---\\ndate: \" + $context.config.date + \"\\nreport_type: market-movers-test\\nedition: europe_test\\ndestination: news\\nmessage_id: \" + ($context.delivery.message_ids[0] | @json) + \"\\n---\\n\\n\" + $context.archive_body }",
+              "_task_id": "${ $job_id }",
+              "idempotent": true
+            }
+          },
+          "export": {
+            "as": "${ $context + {archive: .} }"
+          }
+        }
+      },
+      {
+        "result": {
+          "set": "${ {edition:$context.config.edition,publish:$context.analysis.publish,reason:$context.analysis.reason,message_ids:($context.delivery.message_ids // []),archive:($context.archive // null),report:($context.analysis.report_html // \"\"),history_truncated:($context.history.truncated // false),price_errors:($context.prices.error_count // null),news_errors:{reuters:($context.reuters.errors // {}),bloomberg:($context.bloomberg.errors // {})}} }"
+        }
+      }
+    ],
+    "document": {
+      "dsl": "1.0.3",
+      "name": "markets-europe-test",
+      "title": "Global Markets · Europe [Multi-step test]",
+      "version": "0.2.0",
+      "namespace": "switchboard"
+    }
+  },
+  "input": {
+    "date": "2026-12-03",
+    "focus": "Європейська сесія від відкриття до актуального зрізу; Азія та остання завершена сесія США як контекст. Свіжі дані США лише з фактичним статусом сесії.",
+    "edition": "europe_test",
+    "tickers": [
+      "EURUSD=X",
+      "^TNX",
+      "BZ=F",
+      "NVDA",
+      "MSFT",
+      "GOOG",
+      "^STOXX50E",
+      "^GDAXI",
+      "^FCHI",
+      "^FTSE"
+    ],
+    "report_from": "2026-11-30",
+    "history_from": "2026-11-19"
+  },
+  "priority": 4,
+  "retry_limit": 0,
+  "expire_in_seconds": 3600
+}

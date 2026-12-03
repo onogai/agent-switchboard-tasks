@@ -208,3 +208,9 @@ Optional `--snapshot` uses Core's existing cold snapshot before the update. The 
 ### Chollometro Task example
 
 [`examples/chollometro-hot.json`](examples/chollometro-hot.json) is a complete `upsert_multi_step_task` request, based on the existing production Task (unchanged). One agent receives RSS rows and the Shopping Profile content, and may use only article and deal tools. Fixed reads, delivery and ACK are ordinary MCP steps. The Definition checks RSS errors, analysis counts, Telegram accepted status and nonempty message IDs, and ACK confirmation. The standalone scenario runs the exact Definition via real pg-boss and the actual Executor/Runner using synthetic MCP data and fake Codex. It does not evaluate real model quality or token savings; do those on representative data with a real Runner, without production delivery or ACK.
+
+### Local HTML conversion
+
+A deterministic `call: switchboard.convert_html` step accepts `with: {html, mode}`; `html` is a string or jq expression and `mode` is the static `markdown` or `text` literal. It reuses `convertHtml` from the existing file-artifact hook, with its intentionally limited report HTML subset (decoration dropped, links retained in Markdown). This is not a full Telegram HTML validator. Unsupported conversion fails the step. Use it before delivery when an archive is required; then pass the converted string to the archive MCP call after confirmed delivery. No agent, file reference, or extra MCP request is involved.
+
+[`examples/markets-europe-test.json`](examples/markets-europe-test.json) is a one-off test request with explicit dates in `input`, not a schedule. It generates only one HTML report and converts it before Telegram, then archives the converted body with the confirmed message ID. Update the example's input dates before later runs. No production Task or Job is installed by this example.
