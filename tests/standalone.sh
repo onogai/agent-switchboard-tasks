@@ -41,7 +41,7 @@ network_created=0; db_created=0; fault_container=""
 cleanup(){ local rc=$?; if [[ "$rc" != 0 ]]; then echo "Standalone failed, sanitized Tasks diagnostics:" >&2; dc logs --no-color --tail=50 tasks 2>/dev/null || true; if [[ -n "$fault_container" ]]; then docker logs --tail=30 "$fault_container" 2>/dev/null || true; fi; fi; if [[ -n "$fault_container" ]]; then docker rm -fv "$fault_container" >/dev/null 2>&1 || true; fi; dc down -v >/dev/null 2>&1 || true; if [[ "$db_created" == 1 ]]; then docker rm -fv "$db" >/dev/null 2>&1 || true; fi; if [[ "$network_created" == 1 ]]; then docker network rm "$SWITCHBOARD_ADDONS_NETWORK" >/dev/null 2>&1 || true; fi; rm -rf -- "$fixture_root"; }
 trap cleanup EXIT
 umask 077
-mkdir -p "$SWITCHBOARD_ADDON_STATE"/{secrets,codexhome/sessions,codexhome/archived_sessions,artifacts,runtime}
+mkdir -p "$SWITCHBOARD_ADDON_STATE"/{secrets,codexhome/sessions,codexhome/archived_sessions,artifacts,runtime,stepcodexhome,stepartifacts}
 for name in pgpassword mcptoken workertoken multisteptoken; do openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/$name"; done
 printf '%s\n' 'disposable-fixture-core-token-not-production' > "$SWITCHBOARD_ADDON_STATE/secrets/coretoken"
 adminfile="$SWITCHBOARD_ADDON_STATE/admin"
@@ -122,6 +122,32 @@ JS
   fi
   docker image rm "$prod" >/dev/null
 done
+# Test the real pinned Codex sandbox with the exact managed deny-read policy
+# on dummy mounted credentials. No actual model call or account is required.
+step_image="$COMPOSE_PROJECT_NAME-prod-step"
+docker build --target multi-step-runtime -f Dockerfile.runner -t "$step_image" .
+docker run --rm -i --network none --user "$HOST_UID:$HOST_GID" --read-only \
+  --tmpfs /tmp --tmpfs "/codex:mode=0700,uid=$HOST_UID,gid=$HOST_GID" \
+  --tmpfs "/artifacts:mode=0700,uid=$HOST_UID,gid=$HOST_GID" \
+  --mount "type=bind,src=$SWITCHBOARD_ADDON_STATE/secrets/coretoken,dst=/run/secrets/coretoken,readonly" \
+  --cap-drop ALL --security-opt no-new-privileges:true --security-opt apparmor=codex-security-container \
+  --security-opt "seccomp=$PWD/sandbox/codex-security-seccomp.json" \
+  -e CODEX_HOME=/codex -e HOME=/tmp --entrypoint /bin/sh "$step_image" -es <<'SH'
+test ! -e /app/fake-multi-step-codex
+test -r /run/secrets/coretoken
+mkdir /artifacts/workspace
+codex sandbox --permission-profile :read-only --cd /artifacts/workspace -- /bin/sh -ec '
+  test -r /etc/passwd
+  if cat /run/secrets/coretoken >/dev/null 2>&1; then exit 1; fi
+'
+codex sandbox --permission-profile :workspace --cd /artifacts/workspace -- /bin/sh -ec '
+  printf ok > probe.txt
+  if cat /run/secrets/coretoken >/dev/null 2>&1; then exit 1; fi
+'
+test "$(cat /artifacts/workspace/probe.txt)" = ok
+echo 'PASS real Codex sandbox denies private credential reads'
+SH
+docker image rm "$step_image" >/dev/null
 echo 'PASS compiled production images exclude test and development files' 
 # Actual auth failure against the running restricted-role database. Keep both
 # credentials private and verify sanitized output.
@@ -187,7 +213,7 @@ assert.equal((await post("/worker/claim",w)).status,200);
 assert.equal((await post("/worker/heartbeat",w,{})).status,400);
 '
 dc exec -T tasksworker sh -ec 'test ! -e /run/secrets/pgpassword; test ! -e /run/secrets/mcptoken; test -r /run/secrets/workertoken; test ! -e /run/secrets/coretoken; test ! -e /run/secrets/multisteptoken'
-dc exec -T tasksstepworker sh -ec 'test ! -e /run/secrets/pgpassword; test ! -e /run/secrets/mcptoken; test ! -e /run/secrets/workertoken; test -r /run/secrets/multisteptoken; test -r /run/secrets/coretoken; test ! -e /codex'
+dc exec -T tasksstepworker sh -ec 'test ! -e /run/secrets/pgpassword; test ! -e /run/secrets/mcptoken; test ! -e /run/secrets/workertoken; test -r /run/secrets/multisteptoken; test -r /run/secrets/coretoken; test -d /codex; test -d /artifacts'
 dc exec -T tasks sh -ec 'test ! -e /codex; test -d /codex-sessions; test -d /codex-archived-sessions; test -d /artifacts; ! touch /artifacts/read-only-probe 2>/dev/null; ! touch /codex-sessions/read-only-probe 2>/dev/null'
 echo 'PASS dedicated Worker credential and isolated secret mounts'
 # Deliberate pause persists, but an existing attempt can still drain.
@@ -201,6 +227,9 @@ dc exec -T tasks node gate-smoke.js settle "$drain_job"
 dc exec -T tasks node queue-control.js enable
 dc exec -T tasks node smoke.js --fresh-queue
 dc exec -T tasks node /app/tests/multi-step-smoke.js
+# Fresh agent invocations have separate persistent logs; failed attempts retain theirs.
+test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name metadata.json | wc -l)" -eq 5
+test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name final.json | wc -l)" -eq 4
 echo 'PASS automatic Queue startup, persistent pause and active settlement'
 dc exec -T tasksworker node --check auth.js
 dc exec -T tasksworker sh -ec 'test -w /codex/tmp; ln -s /app/worker.js /codex/tmp/snapshot-helper; test -L /codex/tmp/snapshot-helper'

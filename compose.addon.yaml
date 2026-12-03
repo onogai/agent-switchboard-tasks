@@ -118,8 +118,8 @@ services:
   tasksstepworker:
     build:
       context: .
-      dockerfile: Dockerfile
-    command: ["node", "multi-step-worker.js"]
+      dockerfile: Dockerfile.runner
+      target: multi-step-runtime
     init: true
     user: "${HOST_UID:?}:${HOST_GID:?}"
     restart: unless-stopped
@@ -128,10 +128,22 @@ services:
         condition: service_healthy
     environment:
       HOME: /tmp
+      CODEX_HOME: /codex
+      ARTIFACTS_DIR: /artifacts
       MULTI_STEP_WORKER_URL: "http://addon-${SWITCHBOARD_ADDON_INSTANCE}:8776/multi-step-worker"
       MULTI_STEP_WORKER_TOKEN_FILE: /run/secrets/multisteptoken
       CORE_MCP_TOKEN_FILE: /run/secrets/coretoken
     volumes:
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/stepcodexhome"
+        target: /codex
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/stepartifacts"
+        target: /artifacts
+        bind:
+          create_host_path: false
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/multisteptoken"
         target: /run/secrets/multisteptoken
@@ -144,9 +156,14 @@ services:
       addons:
         aliases: ["addon-${SWITCHBOARD_ADDON_INSTANCE}-tasksstepworker"]
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs:
+      - /tmp
+      - "/codex/tmp:mode=0700,uid=${HOST_UID:?},gid=${HOST_GID:?}"
     cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+    security_opt:
+      - no-new-privileges:true
+      - apparmor=codex-security-container
+      - seccomp=./sandbox/codex-security-seccomp.json
     logging:
       driver: json-file
       options: {max-size: "5m", max-file: "2"}

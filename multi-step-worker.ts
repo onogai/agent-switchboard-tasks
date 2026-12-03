@@ -3,12 +3,14 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import {requiredEnv,parseResponse,type ClaimedJob,type Payload} from './contracts.js';
 import {executeDefinition,privateMcp} from './multi-step-execution.js';
 import {DefinitionError,StepError} from './multi-step-definition.js';
+import {runAgent} from './multi-step-runner.js';
 
 const token=readFileSync(requiredEnv('MULTI_STEP_WORKER_TOKEN_FILE'),'utf8').trim();
 const coreToken=readFileSync(requiredEnv('CORE_MCP_TOKEN_FILE'),'utf8').trim();
 if(token.length<32||coreToken.length<32)throw Error('Missing or weak Multi-step credential');
 const base=requiredEnv('MULTI_STEP_WORKER_URL');
 const core=process.env.CORE_MCP_URL??'http://mcp:8767/mcp';
+const home=requiredEnv('CODEX_HOME'),artifacts=requiredEnv('ARTIFACTS_DIR'),binary=process.env.CODEX_BIN??'codex';
 const timeout=5000;
 type Operation='claim_job'|'heartbeat_job'|'complete_job'|'fail_job';
 async function queue<N extends Operation>(name:N,args:Payload={}){
@@ -39,7 +41,7 @@ async function run(job:ClaimedJob){
   const mcp=privateMcp(core,coreToken,abort.signal,deadline);
   let result:Payload|undefined,error:string|undefined;
   try{
-    result=await executeDefinition(job.data.definition,job.data.input??{},mcp.call,abort.signal,deadline);
+    result=await executeDefinition(job.data.definition,job.data.input??{},mcp.call,abort.signal,deadline,request=>runAgent(request,{jobId:job.id,attempt:job.retry_count,deadline,signal:abort.signal,home,artifacts,binary}));
   }catch(e){
     error=abort.signal.aborted?'Job aborted or deadline exceeded':e instanceof DefinitionError||e instanceof StepError?e.message:'Execution failed';
   }finally{

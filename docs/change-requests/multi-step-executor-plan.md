@@ -2,7 +2,7 @@
 
 **Revision:** 3  
 **Date:** 2026-12-03  
-**Status:** Stage 1 Foundation implementation; Stage 0 compatibility passed  
+**Status:** Stage 2 Agent Steps implementation; Stage 0 and Foundation CI passed  
 **Architecture:** [Multi-step Task Execution](multi-step-executor.md)  
 **Baseline:** `8d06b1d1ba36c3a717c3abcdf5a4c918925761af`
 
@@ -45,7 +45,7 @@ Use one Task Definition format for the Multi-step Executor. Choose the Task/Job 
 
 ## 1. Foundation — deterministic step execution
 
-- Use a separate named pg-boss queue for Multi-step Jobs. Leave the existing Executor on its current queue. Each queue has its own Task Definitions, schedules and consumers; no cross-queue claim, compatibility dispatch or automatic conversion. Keep Runner local state independent while both Executors operate. Use `tasks3`, served by the existing queue service with a separate worker credential and REST prefix; `tasksstepworker` is an independent deterministic-only process. Agent steps are deliberately unavailable until Stage 2. Current Core rejects service-inventory changes during ordinary update; fresh-install manifest is supplied, production installation choice is deferred. Do not add a migration protocol.
+- Use a separate named pg-boss queue for Multi-step Jobs. Leave the existing Executor on its current queue. Each queue has its own Task Definitions, schedules and consumers; no cross-queue claim, compatibility dispatch or automatic conversion. Keep Runner local state independent while both Executors operate. Use `tasks3`, served by the existing queue service with a separate worker credential and REST prefix; `tasksstepworker` is an independent deterministic-only process. Stage 2 adds agent calls within this independent Worker. Current Core rejects service-inventory changes during ordinary update; fresh-install manifest is supplied, production installation choice is deferred. Do not add a migration protocol.
 - Add shared standard + subset validator, used by a read-only MCP tool (name to be agreed, e.g. `tasks_validate_definition`) and by Task upsert/Job creation for new definitions. Reject invalid or unsupported definitions before queueing. Validate static binding/tool contracts where available; strict expression delimiters at admission (jq-wasm has no separate compile-only API; syntax/runtime errors fail at evaluation), with dynamic arguments/outputs/permissions checked at runtime. Do not promise complete static analysis of arbitrary expressions.
 - Build a small sequential evaluator over SDK types, with one execution context per attempt. Implement the necessary Job lifecycle: heartbeat, deadline, cancellation, pause and exact-attempt settlement. Check cancellation before starting further steps; asynchronous calls must honor the remaining deadline. Reuse existing error classification and logs. No new persistent state.
 - Connect the existing MCP SDK to Core private MCP using the installer `core_mcp_profile: unattended` dependency, read-only `coretoken` provisioning and source-confirmed `http://mcp:8767/mcp` (production addon DNS alias `mcp`). Send Bearer authorization and `X-Switchboard-Tool-Mode: direct`. Private transport is stateless and rejects session IDs. Verify reachability in both deployment layouts and actual profile grants in the representative integration. Tasks currently lacks this dependency; mount it only in Worker, not Queue or the agent's accessible workspace. Keep Worker REST token and Codex OAuth separate. Verify profile grants and actual direct tool exposure. Do not allow arbitrary endpoints or new privilege escalation through Job creation; if the existing authorization contract is insufficient, review the minimum necessary change before enabling this path. A Worker-only mount does not establish isolation from a child Codex process under the same UID. Check the actual Runner sandbox with a dummy credential, including ordinary read-only execution and file-artifact execution. Do not expose the real token to prompts, logs or selected inputs. If the existing sandbox permits reading it, resolve that specific trust boundary before enabling multi-step execution; do not assume read-only mount prevents reading or introduce an infrastructure redesign by default.
@@ -56,15 +56,15 @@ Use one Task Definition format for the Multi-step Executor. Choose the Task/Job 
 
 ## 2. Agent step and first acceptance — Telegram Feedback
 
-Reuse suitable Codex Runner components for the new agent-step contract:
+- Add the Codex binding with explicit instructions, selected input, model/effort, tool allowlist and inline JSON object schema. The same schema is supplied directly to Codex and validates the result. Transform it in a subsequent set step if needed. No status/summary business envelope.
+- Fresh sessions only. Write ordinary per-step files (events, stderr, final, schema, metadata and optional workspace) under Job/attempt/step-index; sum numeric token usage across successful agent calls. Separate Codex home/artifacts from the old Worker. No readiness check, new artifact API or recovery state.
+- Keep the existing Job deadline, heartbeat and cancellation. A failed agent stops execution. The new Worker uses the pinned Codex CLI, with managed filesystem deny-read for private mounted secrets. Verify the actual sandbox with dummy credentials in both modes; do not treat a read-only mount as secrecy.
 
-- Each agent step has explicit instructions, selected structured input, allowed tools, model/effort and output contract. Keep tool restrictions, sandbox and credential protection. No implicit whole-context transfer and no agent-generated executable step lists.
-- Use step-scoped artifacts and independent session identity. Aggregate actual usage and duration at Job level, retain concise step diagnostics, avoid secrets/raw sensitive data in logs.
-- Failure or invalid structured result stops dependent steps. Retain exact-attempt fencing and abort/await semantics for the Runner. The Job shares one deadline and one heartbeat; no per-step lease, retry or settlement.
+Telegram Feedback acceptance: read Inbox, conditionally read Shopping Profile, ask an agent to propose a change, update using the returned ETag, then ACK original event IDs. Empty Inbox skips all agent work. Failed agent or update must not ACK.
 
-Telegram Feedback acceptance definition: read Inbox using explicit destination/context/event type; if empty, succeed without profile/agent. Otherwise read Shopping Profile and have the agent interpret the events and propose a scoped change. Update profile using its version/ETag where required (a scoped agent write is acceptable only if justified). ACK only successfully processed IDs from the original batch; no arbitrary IDs from the model. Update failure must not ACK. Handle repeated unacknowledged feedback without duplicating profile changes. Verify actual inbound destination configuration and tool contracts rather than assuming a production feedback Task already exists.
+Place acknowledgement steps after all required processing and delivery steps have succeeded. ACKs are ordinary MCP calls; no special deterministic error handlers, transactional multi-source ACK, automatic resume or compensation. Unacknowledged input remains at the source subject to its retention; previously successful external effects can repeat.
 
-**Exit:** multiple independent agent steps, structured result and artifacts, empty Inbox without Codex, failed update without ACK, correct success path.
+**Exit:** two fresh agent steps with independent settings, structured results and usage, ordinary artifacts, empty Inbox without Codex, failed agent/update without ACK, real sandbox credential check.
 
 ## 3. Chollometro acceptance
 

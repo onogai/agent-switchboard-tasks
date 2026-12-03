@@ -1,5 +1,6 @@
 import {validate,type Specification} from '@openworkflowspec/sdk';
 import {Ajv} from 'ajv';
+import {buildCodexToolOverrides} from './codex-tool-overrides.js';
 
 export type Definition=Specification.Workflow;
 export type JsonObject=Record<string,unknown>;
@@ -35,6 +36,22 @@ export function outputValidator(value:unknown,path:string){
   if((schema.format!==undefined&&schema.format!=='json')||!object(schema.document))reject(path,'expected inline JSON schema');
   try{return new Ajv({strict:true,addUsedSchema:false}).compile(schema.document);}
   catch{reject(path,'invalid or unsupported inline JSON schema');}
+}
+export type AgentConfig={
+  instructions:string;input?:unknown;enabled_tools:string[];
+  model?:string;reasoning_effort?:string;session_mode?:'fresh';file_artifacts?:boolean;
+};
+function agentConfig(value:unknown,path:string):AgentConfig{
+  const args=fields(value,['instructions','input','enabled_tools','model','reasoning_effort','session_mode','file_artifacts'],path);
+  if(typeof args.instructions!=='string'||!args.instructions.trim())reject(path+'.instructions','expected nonempty instructions');
+  if(!Array.isArray(args.enabled_tools))reject(path+'.enabled_tools','expected explicit tool allowlist');
+  try{buildCodexToolOverrides(args.enabled_tools);}catch{reject(path+'.enabled_tools','invalid or unsupported tool allowlist');}
+  if(args.model!==undefined&&(typeof args.model!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(args.model)))reject(path+'.model','expected model identifier');
+  if(args.reasoning_effort!==undefined&&(typeof args.reasoning_effort!=='string'||!['none','minimal','low','medium','high','xhigh'].includes(args.reasoning_effort)))reject(path+'.reasoning_effort','unsupported reasoning effort');
+  if(args.session_mode!==undefined&&args.session_mode!=='fresh')reject(path+'.session_mode','only fresh sessions are supported');
+  if(args.file_artifacts!==undefined&&typeof args.file_artifacts!=='boolean')reject(path+'.file_artifacts','expected boolean');
+  if('input' in args)template(args.input,path+'.input');
+  return args as AgentConfig;
 }
 export function validateDefinition(raw:unknown):Definition{
   const d=fields(raw,['document','do'],'definition');
@@ -76,7 +93,15 @@ export function validateDefinition(raw:unknown):Definition{
       template(step.set,path+'.set');
       continue;
     }
-    if(step.call!=='switchboard.mcp')reject(path+'.call','only switchboard.mcp is executable in Foundation (agent steps follow in Stage 2)');
+    if(step.call==='switchboard.agent'){
+      agentConfig(step.with,path+'.with');
+      if(!step.output?.schema)reject(path+'.output.schema','agent requires inline JSON schema');
+      if(step.output.as!==undefined)reject(path+'.output.as','transform agent output in a subsequent set step');
+      const schema=step.output.schema as {document?:JsonObject};
+      if(schema.document?.type!=='object')reject(path+'.output.schema','agent output must be a JSON object');
+      continue;
+    }
+    if(step.call!=='switchboard.mcp')reject(path+'.call','unsupported binding; expected switchboard.mcp or switchboard.agent');
     const args=fields(step.with,['name','arguments'],path+'.with');
     if(typeof args.name!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(args.name))reject(path+'.with.name','expected static MCP tool name');
     if(!object(args.arguments)&&(typeof args.arguments!=='string'||!expression(args.arguments)))reject(path+'.with.arguments','expected object or expression');

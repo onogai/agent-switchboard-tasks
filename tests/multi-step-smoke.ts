@@ -12,7 +12,8 @@ const secret=(name:string)=>readFileSync(process.env[name]!,'utf8').trim();
 const queueToken=secret('MCP_TOKEN_FILE'),legacyToken=secret('WORKER_TOKEN_FILE'),workerToken=secret('MULTI_STEP_WORKER_TOKEN_FILE');
 const fixtureToken='disposable-fixture-core-token-not-production';
 const app=express();
-let readCount=0,ackCount=0;
+let readCount=0,ackCount=0,profileCount=0,updateCount=0;
+let rejectUpdate=false;
 app.post('/mcp',express.json(),async(req,res)=>{
   if(req.get('authorization')!=='Bearer '+fixtureToken||req.get('x-switchboard-tool-mode')!=='direct'||req.get('mcp-session-id')){res.status(401).end();return;}
   const server=new McpServer({name:'private-core-fixture',version:'1.0.0'});
@@ -24,6 +25,15 @@ app.post('/mcp',express.json(),async(req,res)=>{
   });
   server.registerTool('fixture_ack',{inputSchema:{ids:z.array(z.string())}},async a=>{
     assert.deepEqual(a.ids,['one']);ackCount++;return {content:[{type:'text' as const,text:'{"ok":true}'}]};
+  });
+  server.registerTool('fixture_profile',{inputSchema:{}},async()=>{
+    profileCount++;const value={content:'old profile',etag:'fixture-etag'};
+    return {structuredContent:value,content:[{type:'text' as const,text:JSON.stringify(value)}]};
+  });
+  server.registerTool('fixture_update',{inputSchema:{content:z.string(),etag:z.string()}},async a=>{
+    assert.equal(a.content,'revised profile');assert.equal(a.etag,'fixture-etag');
+    if(rejectUpdate)return {isError:true,content:[{type:'text' as const,text:'fixture update failed'}]};
+    updateCount++;return {content:[{type:'text' as const,text:'{"ok":true}'}]};
   });
   const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
   res.on('close',()=>void server.close().catch(()=>{}));
@@ -44,6 +54,17 @@ const expr=(s:string)=>'${ '+s+' }';
 const definition={document:{dsl:'1.0.3',namespace:'switchboard',name:'foundation-test',version:'1.0.0'},do:[
   {read:{call:'switchboard.mcp',with:{name:'fixture_read',arguments:{empty:expr('.empty'),fail:expr('.fail')}},export:{as:expr('$context + {read: .}')}}},
   {ack:{if:expr('($context.read.events | length) > 0'),call:'switchboard.mcp',with:{name:'fixture_ack',arguments:{ids:expr('$context.read.events | map(.id)')}}}}
+]};
+const nonempty=expr('($context.inbox.events | length) > 0');
+const agentSchema=(properties:Record<string,object>)=>({schema:{format:'json',document:{type:'object',properties,required:Object.keys(properties),additionalProperties:false}}});
+const feedback={...definition,do:[
+  {initial:{set:{empty:expr('.empty'),fail_agent:expr('.fail_agent')},export:{as:expr('$context + {input: .}')}}},
+  {inbox:{call:'switchboard.mcp',with:{name:'fixture_read',arguments:{empty:expr('.empty'),fail:false}},export:{as:expr('$context + {inbox: .}')}}},
+  {profile:{if:nonempty,call:'switchboard.mcp',with:{name:'fixture_profile',arguments:{}},export:{as:expr('$context + {profile: .}')}}},
+  {interpret:{if:nonempty,call:'switchboard.agent',with:{instructions:'Fixture interpret feedback',input:{events:expr('$context.inbox.events'),profile:expr('$context.profile.content'),fail_agent:expr('$context.input.fail_agent')},enabled_tools:[],model:'fixture-analysis',reasoning_effort:'low'},output:agentSchema({changed:{type:'boolean'},content:{type:'string'}}),export:{as:expr('$context + {decision: .}')}}},
+  {verify:{if:nonempty,call:'switchboard.agent',with:{instructions:'Fixture verify feedback',input:{content:expr('$context.decision.content')},enabled_tools:[],model:'fixture-editor',reasoning_effort:'high'},output:agentSchema({approved:{type:'boolean',const:true}})}},
+  {update:{if:nonempty,call:'switchboard.mcp',with:{name:'fixture_update',arguments:{content:expr('$context.decision.content'),etag:expr('$context.profile.etag')}},output:agentSchema({ok:{type:'boolean',const:true}})}},
+  {ack:{if:nonempty,call:'switchboard.mcp',with:{name:'fixture_ack',arguments:{ids:expr('$context.inbox.events | map(.id)')}}}}
 ]};
 async function wait(id:string,state:string){
   for(let i=0;i<60;i++){
@@ -83,6 +104,23 @@ try{
   const failed=await call('create_multi_step_job',{definition,input:{empty:false,fail:true}});
   await wait(failed.id,'failed');assert.equal(readCount,3);assert.equal(ackCount,1);
   console.log('PASS Multi-step separate queues, validation, private MCP, conditional skip, failure without ACK');
+  assert.deepEqual(await call('validate_definition',{definition:feedback}),{valid:true});
+  async function submit(input:object,state:string){
+    const {id}=await call('create_multi_step_job',{definition:feedback,input});
+    return await wait(id,state);
+  }
+  const emptyFeedback=await submit({empty:true,fail_agent:false},'completed');
+  assert.equal(profileCount,0);assert.equal(updateCount,0);assert.equal(ackCount,1);
+  assert.deepEqual(emptyFeedback.output.usage,{});
+  const success=await submit({empty:false,fail_agent:false},'completed');
+  assert.deepEqual(success.output.usage,{input_tokens:20,cached_input_tokens:10,output_tokens:4});
+  assert.equal(profileCount,1);assert.equal(updateCount,1);assert.equal(ackCount,2);
+  await submit({empty:false,fail_agent:true},'failed');
+  assert.equal(updateCount,1);assert.equal(ackCount,2);
+  rejectUpdate=true;
+  await submit({empty:false,fail_agent:false},'failed');
+  assert.equal(updateCount,1);assert.equal(ackCount,2);
+  console.log('PASS Multi-step two fresh agent calls, usage, empty Inbox, failed agent/update without ACK');
 }finally{
   enable(multiStepGate);
   await c.close();

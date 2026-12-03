@@ -5,7 +5,7 @@ icon: assets/icon.svg
 compose: compose.addon.yaml
 service: tasks
 services: tasks,tasksworker,tasksstepworker
-state_dirs: codexhome,artifacts,codexhome/sessions,codexhome/archived_sessions,runtime
+state_dirs: codexhome,artifacts,codexhome/sessions,codexhome/archived_sessions,runtime,stepcodexhome,stepartifacts
 secret_files: mcptoken,workertoken,multisteptoken
 core_mcp_profile: unattended
 postgres: true

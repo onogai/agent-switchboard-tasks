@@ -140,7 +140,7 @@ function createServer() {
     return {jobs:rows.slice(0,a.limit),next_offset:rows.length>a.limit?a.offset+a.limit:null};
   });
   tool('get_job_artifact','Read a Job attempt artifact or native Codex session history. Paginate by line and line_byte_offset.',artifactShape,true,a=>getJobArtifact(a,async id=>!!await boss.getJobById(queue,id)));
-  tool('validate_definition','Validate a deterministic Multi-step Task Definition without enqueueing.',{definition:payload},true,a=>{
+  tool('validate_definition','Validate a Multi-step Task Definition without enqueueing.',{definition:payload},true,a=>{
     try{validateDefinition(a.definition);}catch(e){if(e instanceof DefinitionError)throw new QueueError(e.message);throw e;}
     return {valid:true};
   });

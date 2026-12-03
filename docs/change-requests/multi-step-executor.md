@@ -54,9 +54,9 @@ These are acceptance scenarios, not product-specific features in the Executor.
 
 ## Boundaries
 
-Preserve the existing authorization model and per-agent tool restrictions. Deterministic steps use the existing private MCP connection through Core with installer-provisioned credentials; no arbitrary endpoints or credential overrides. A definition cannot elevate its author's authority. Keep configured operation identity and destination/ACK scope under the definition's control, not arbitrary agent output. Pass only needed data to each agent, without duplicated MCP envelopes or credentials.
+Preserve the existing authorization model and per-agent tool restrictions. Deterministic steps use the existing private MCP connection through Core with installer-provisioned credentials; no arbitrary endpoints or credential overrides. Keep configured operation identity and destination/ACK scope under the definition's control, not arbitrary agent output. Pass only needed data to each agent, without duplicated MCP envelopes or credentials.
 
-A failure stops dependent execution; no automatic step replay, compensation or resume. Native pg-boss retries remain the only retry mechanism. Acknowledgements follow successful required effects. Unknown delivery outcomes are failures/uncertainty, not grounds for blindly repeating an external effect. Do not promise exactly-once behavior.
+A failure stops dependent execution; no automatic step replay, compensation or resume. Native pg-boss retries remain the only retry mechanism. Place acknowledgement steps after all required processing and delivery steps have succeeded. They are ordinary MCP calls; no transactional multi-source ACK or special handling. Unknown delivery outcomes are failures/uncertainty, not grounds for blindly repeating an external effect. Do not promise exactly-once behavior.
 
 **Non-goals:** general-purpose workflow management, parallel execution, event buses, new schedulers or queue infrastructure, persistent step state, recovery journals, arbitrary shell/script/container steps, remote catalogs, or a new UI. Do not implement features merely because they exist in OWS. Keep ordinary single-agent Tasks simple. No compatibility layer or automated conversion of old Tasks; recreate individual Tasks in the new format when ready.
 
