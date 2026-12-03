@@ -21,12 +21,6 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: "${SWITCHBOARD_ADDON_STATE:?}/../lifecycle"
-        target: /lifecycle
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/pgpassword"
         target: /run/secrets/pgpassword
         read_only: true
@@ -86,12 +80,6 @@ services:
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/runtime"
         target: /runtime
-        bind:
-          create_host_path: false
-      - type: bind
-        source: "${SWITCHBOARD_ADDON_STATE:?}/../lifecycle"
-        target: /lifecycle
-        read_only: true
         bind:
           create_host_path: false
       - type: bind

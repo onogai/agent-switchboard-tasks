@@ -10,13 +10,13 @@ The Worker uses authenticated POST `/worker/claim`, `/worker/heartbeat`, `/worke
 
 ## Installation and authentication
 
-Requires Core with the read-only managed lifecycle fence (Core PR #168), schema-v2 PostgreSQL, offline restore, nested state directories and writable-state tmpfs child support. After release approval, from the Core checkout:
+Requires Core with schema-v2 PostgreSQL, nested state directories and writable-state tmpfs child support. After release approval, from the Core checkout:
 
 ```sh
 ./switchboard addon https://github.com/onogai/agent-switchboard-tasks.git --target production --name tasks
 ```
 
-For a disposable installation of this PR before merge, add `--ref feat/automatic-runtime-resume` and use an available instance name. Do not update an existing installation across changed service/secret inventory. Preserve archived legacy data; no purge or automatic migration. Approve discovered MCP tools in Manager for the intended profiles. No production schedules are installed by default.
+For a disposable installation of this PR before merge, add `--ref refactor/remove-core-lifecycle-fence` and use an available instance name. Do not update an existing installation across changed service/secret inventory. Preserve archived legacy data; no purge or automatic migration. Approve discovered MCP tools in Manager for the intended profiles. No production schedules are installed by default.
 
 For the instance named `tasks`, authenticate the Worker (interactive terminal):
 
@@ -64,8 +64,7 @@ Executor using the old control commands; allow existing executions to drain.
 Inspect the old recovery status and reconcile any unresolved legacy
 inflight.json using the old installed procedure **before** deploying this
 revision. Confirm both persistent pauses and that no legacy marker remains.
-Then perform the normal managed update (use --safe-state for a private
-snapshot). Deliberate pauses remain in place; enable the desired scopes
+Then perform the normal managed update. Backup is an external infrastructure responsibility. Deliberate pauses remain in place; enable the desired scopes
 only after reviewing the updated installation. Do not silently bypass
 unresolved old recovery during upgrade. A known reconciled legacy file
 is inert in the new runtime and can be removed manually while stopped;
@@ -73,11 +72,15 @@ there is no new migration or cleanup protocol. Rolling back to old code
 reintroduces its old journal behavior: inspect legacy state and reconcile
 before starting that revision.
 
-The Core-owned read-only lifecycle fence is independent of Tasks-local
-execution. For interrupted managed updates or offline restores, use the
-existing Core recovery/explicit resume procedures. Never start independent
-workers before reconciling historical attempts. Restoring historical state
-can replay work; a restore is not an external-effects rollback.
+Tasks no longer reads Core administrative state or mounts /lifecycle.
+During the one-time coordinated upgrade from older Core/Tasks, preserve
+deliberate pauses, quiesce claims and independent workers, resolve any real
+unfinished old recovery using the old procedure, then upgrade Tasks while
+old Core still permits the mount-free manifest. Upgrade Core before resuming
+work. Ordinary maintenance does not block active settlement. Backups and
+restores are external, cold infrastructure operations: stop all writers
+including the queue and independent workers. Restoring historical queue
+state can replay work; restore is not an external-effects rollback.
 
 ### Linux host prerequisite for the Codex sandbox
 
@@ -157,10 +160,10 @@ Codex's transient `/codex/tmp` is now a private tmpfs owned by the Worker UID/GI
 ./switchboard addon stop tasks
 rm -rf -- addons/tasks/state/codexhome/tmp
 ./switchboard addon start tasks
-./switchboard addon update tasks --safe-state
+./switchboard addon update tasks
 ```
 
-The temporary directory is regenerated inside the container; the snapshot symlink policy remains unchanged. The Core lifecycle fence blocks candidate claims until update validation and commit; no routine enable is required.
+The temporary directory is regenerated inside the container. Deliberate pauses are preserved; an ordinary update does not add a claim or settlement fence. Pause explicitly if a particular update requires quiescence.
 
 The Tasks service mounts only those two native directories and artifacts read-only; it does not mount the rest of codexhome, auth or config. The service and secret inventories are unchanged. Keep the artifact tool granted only to the interactive profile. Existing grants and operator intent are retained.
 

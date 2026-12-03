@@ -8,7 +8,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import {databaseConfig,safeError,QueueError} from './db-config.js';
-import {coreBlock,queueBlock,claimBlockedPrefix} from './runtime-gate.js';
+import {queueBlock,claimBlockedPrefix} from './runtime-gate.js';
 import {artifactShape,getJobArtifact} from './job-artifacts.js';
 
 function secret(name:string) {
@@ -42,7 +42,6 @@ const requireClaim=()=>{
   }
   if(reason)throw new QueueError(claimBlockedPrefix+reason);
 };
-const requireSettlement=()=>{const reason=coreBlock();if(reason)throw new QueueError('Queue settlement blocked: '+reason);};
 const opts = {
   priority: z.number().int().min(0).max(100).default(0),
   retry_limit: z.number().int().min(0).max(10).default(1),
@@ -59,7 +58,6 @@ const jobOptions = (a:z.infer<z.ZodObject<typeof opts>>):SendOptions => ({
 const reply = (value:unknown) => ({content:[{type:'text' as const,text:JSON.stringify(value)}]});
 const key = z.string().min(1).max(100);
 const settle = async (fn:(name:string,id:{id:string,retryCount:number},data?:object)=>Promise<CommandResponse>, a:Attempt, data?:object) => {
-  requireSettlement();
   const result = await fn(queue, {id:a.id,retryCount:a.retry_count}, ...(data === undefined ? [] : [data]));
   if (result.affected !== 1) throw new QueueError('Attempt not accepted');
   return result;

@@ -3,11 +3,10 @@ import {lstatSync,openSync,closeSync,fsyncSync,unlinkSync,writeFileSync,renameSy
 import {dirname} from 'node:path';
 import {randomUUID} from 'node:crypto';
 
-// Persistent operator intent; the Core fence is separate and read-only.
+// Persistent deliberate operator intent only.
 const root='/runtime';
 export const queueGate=root+'/queue.paused';
 export const executorGate=root+'/worker.paused';
-const lifecycle='/lifecycle';
 export const claimBlockedPrefix='Queue claims blocked: ';
 
 function exists(path:string){
@@ -31,17 +30,10 @@ export function enabled(path:string){return !exists(path);}
 export function enable(path:string){remove(path);}
 export function disable(path:string){atomic(path,'');}
 
-export function coreBlock():string|null{
-  try{
-    if(!lstatSync(lifecycle).isDirectory())return 'Core lifecycle directory unavailable';
-    return exists(lifecycle+'/postgres-recovery.json')?'Core maintenance/recovery fence':null;
-  }catch{return 'Core lifecycle directory unavailable';}
-}
-
 export function queueBlock():string|null{
   try{
     if(!lstatSync(root).isDirectory())return 'Runtime state directory unavailable';
-    return coreBlock()||(!enabled(queueGate)?'Operator pause':null);
+    return !enabled(queueGate)?'Operator pause':null;
   }catch{return 'Runtime state unavailable';}
 }
 export function workerBlock():string|null{

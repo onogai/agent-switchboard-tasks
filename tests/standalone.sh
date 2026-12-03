@@ -41,7 +41,7 @@ network_created=0; db_created=0; fault_container=""
 cleanup(){ local rc=$?; if [[ "$rc" != 0 ]]; then echo "Standalone failed, sanitized Tasks diagnostics:" >&2; dc logs --no-color --tail=50 tasks 2>/dev/null || true; if [[ -n "$fault_container" ]]; then docker logs --tail=30 "$fault_container" 2>/dev/null || true; fi; fi; if [[ -n "$fault_container" ]]; then docker rm -fv "$fault_container" >/dev/null 2>&1 || true; fi; dc down -v >/dev/null 2>&1 || true; if [[ "$db_created" == 1 ]]; then docker rm -fv "$db" >/dev/null 2>&1 || true; fi; if [[ "$network_created" == 1 ]]; then docker network rm "$SWITCHBOARD_ADDONS_NETWORK" >/dev/null 2>&1 || true; fi; rm -rf -- "$fixture_root"; }
 trap cleanup EXIT
 umask 077
-mkdir -p "$fixture_root/lifecycle" "$SWITCHBOARD_ADDON_STATE"/{secrets,codexhome/sessions,codexhome/archived_sessions,artifacts,runtime}
+mkdir -p "$SWITCHBOARD_ADDON_STATE"/{secrets,codexhome/sessions,codexhome/archived_sessions,artifacts,runtime}
 for name in pgpassword mcptoken workertoken; do openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/$name"; done
 adminfile="$SWITCHBOARD_ADDON_STATE/admin"
 openssl rand -hex 32 > "$adminfile"
@@ -197,15 +197,8 @@ wait_queue
 dc exec -T tasks node gate-smoke.js
 dc exec -T tasks node gate-smoke.js settle "$drain_job"
 dc exec -T tasks node queue-control.js enable
-fenced_job="$(dc exec -T tasks node /app/tests/ack-smoke.js seed sentinel)"
-dc exec -T tasks node gate-smoke.js claim "$fenced_job"
-touch "$fixture_root/lifecycle/postgres-recovery.json"
-dc exec -T tasks node gate-smoke.js
-dc exec -T tasks node gate-smoke.js fenced-settle "$fenced_job"
-rm "$fixture_root/lifecycle/postgres-recovery.json"
-dc exec -T tasks node gate-smoke.js settle "$fenced_job"
 dc exec -T tasks node smoke.js --fresh-queue
-echo 'PASS automatic Queue startup, persistent pause and live Core fence'
+echo 'PASS automatic Queue startup, persistent pause and active settlement'
 dc exec -T tasksworker node --check auth.js
 dc exec -T tasksworker sh -ec 'test -w /codex/tmp; ln -s /app/worker.js /codex/tmp/snapshot-helper; test -L /codex/tmp/snapshot-helper'
 test ! -L "$SWITCHBOARD_ADDON_STATE/codexhome/tmp/snapshot-helper"

@@ -90,7 +90,7 @@ export async function runExecutor(runner:Runner){
     }finally{done=true;hbStop.abort();await heartbeat;current=null;}
   }
   try{
-    console.log('Worker ready; automatic execution unless paused or Core fenced');
+    console.log('Worker ready; automatic execution unless paused');
     let lastBlock:string|null=null;
     while(!stopping){
       const block=workerBlock();
