@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "rm -rf dist && tsc && cp result.schema.json dist/result.schema.json && cp tests/mcp-catalog.json dist/tests/mcp-catalog.json",
+    "build": "rm -rf dist && tsc && cp result.schema.json dist/result.schema.json && cp file-artifact-hook.mjs dist/file-artifact-hook.mjs && cp tests/mcp-catalog.json dist/tests/mcp-catalog.json",
     "test": "node --test dist/tests/*.test.js tests/file-artifact-hook.test.mjs"
   },
   "dependencies": {
