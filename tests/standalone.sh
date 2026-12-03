@@ -138,12 +138,12 @@ test -r /etc/codex/requirements.toml
 test -r /run/secrets/coretoken
 echo 'Checking managed credential denial in real read-only sandbox'
 mkdir /artifacts/workspace
-codex sandbox --permission-profile :read-only --cd /artifacts/workspace -- /bin/sh -ec '
+codex sandbox --permission-profile :read-only --include-managed-config --cd /artifacts/workspace -- /bin/sh -ec '
   test -r /etc/passwd
   if cat /run/secrets/coretoken >/dev/null 2>&1; then exit 1; fi
 '
 echo 'Checking managed credential denial in real writable workspace sandbox'
-codex sandbox --permission-profile :workspace --cd /artifacts/workspace -- /bin/sh -ec '
+codex sandbox --permission-profile :workspace --include-managed-config --cd /artifacts/workspace -- /bin/sh -ec '
   printf ok > probe.txt
   if cat /run/secrets/coretoken >/dev/null 2>&1; then exit 1; fi
 '
