@@ -30,7 +30,10 @@ ENV CODEX_BIN=/app/fake-codex
 
 FROM worker-base AS multi-step-base
 COPY --from=build --chmod=0644 /src/dist/multi-step-definition.js /src/dist/multi-step-execution.js /src/dist/multi-step-worker.js /src/dist/multi-step-runner.js ./
+USER root
+RUN install -d -m 0755 /etc/codex
 COPY --chmod=0444 sandbox/multi-step-requirements.toml /etc/codex/requirements.toml
+USER 10001:10001
 CMD ["node","multi-step-worker.js"]
 
 FROM multi-step-base AS multi-step-test

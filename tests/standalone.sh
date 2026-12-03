@@ -134,12 +134,15 @@ docker run --rm -i --network none --user "$HOST_UID:$HOST_GID" --read-only \
   --security-opt "seccomp=$PWD/sandbox/codex-security-seccomp.json" \
   -e CODEX_HOME=/codex -e HOME=/tmp --entrypoint /bin/sh "$step_image" -es <<'SH'
 test ! -e /app/fake-multi-step-codex
+test -r /etc/codex/requirements.toml
 test -r /run/secrets/coretoken
+echo 'Checking managed credential denial in real read-only sandbox'
 mkdir /artifacts/workspace
 codex sandbox --permission-profile :read-only --cd /artifacts/workspace -- /bin/sh -ec '
   test -r /etc/passwd
   if cat /run/secrets/coretoken >/dev/null 2>&1; then exit 1; fi
 '
+echo 'Checking managed credential denial in real writable workspace sandbox'
 codex sandbox --permission-profile :workspace --cd /artifacts/workspace -- /bin/sh -ec '
   printf ok > probe.txt
   if cat /run/secrets/coretoken >/dev/null 2>&1; then exit 1; fi
