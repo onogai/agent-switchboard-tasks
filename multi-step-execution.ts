@@ -1,0 +1,121 @@
+import {loadJq} from 'jq-wasm';
+import {isDeepStrictEqual} from 'node:util';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import {expression,object,validateDefinition,outputValidator,StepError,type JsonObject} from './multi-step-definition.js';
+
+let engine:ReturnType<typeof loadJq>|undefined;
+const maxBytes=512*1024;
+function json(value:unknown):string{
+  const text=JSON.stringify(value);
+  if(text===undefined||Buffer.byteLength(text)>maxBytes)throw new StepError('Step data exceeds supported JSON size');
+  return text;
+}
+async function evaluate(value:unknown,input:unknown,context:unknown):Promise<unknown>{
+  if(typeof value==='string'){
+    const program=expression(value);
+    if(program===undefined)return value;
+    const jq=await (engine??=loadJq());
+    const result=jq.raw(json(input),program,['-c','--argjson','context',json(context)]);
+    if(result.exitCode!==0)throw new StepError('jq expression failed');
+    const rows=result.stdout.split('\n').filter(Boolean);
+    if(rows.length!==1)throw new StepError('jq expression must produce exactly one value');
+    if(Buffer.byteLength(rows[0])>maxBytes)throw new StepError('Step data exceeds supported JSON size');
+    return JSON.parse(rows[0]);
+  }
+  if(Array.isArray(value)){
+    const out:unknown[]=[];
+    for(const entry of value)out.push(await evaluate(entry,input,context));
+    return out;
+  }
+  if(object(value)){
+    const out:[string,unknown][]=[];
+    for(const [key,entry] of Object.entries(value))out.push([key,await evaluate(entry,input,context)]);
+    return Object.fromEntries(out);
+  }
+  return value;
+}
+export type McpCall=(name:string,args:JsonObject,signal:AbortSignal)=>Promise<unknown>;
+export type ExecutionResult={output:unknown;steps:{name:string;status:'completed'|'skipped'}[]};
+export async function executeDefinition(raw:unknown,input:unknown,call:McpCall,signal:AbortSignal):Promise<ExecutionResult>{
+  const definition=validateDefinition(raw);
+  let current=input,context:unknown={};
+  const steps:ExecutionResult['steps']=[];
+  json(current);
+  for(const [index,item] of definition.do.entries()){
+    const [name,step]=Object.entries(item)[0];
+    try{
+      signal.throwIfAborted();
+      if(step.if!==undefined){
+        const condition=await evaluate(step.if,current,context);
+        signal.throwIfAborted();
+        if(typeof condition!=='boolean')throw new StepError('Condition must produce a boolean');
+        if(!condition){steps.push({name,status:'skipped'});continue;}
+      }
+      const selected=step.input?.from===undefined?current:await evaluate(step.input.from,current,context);
+      let result:unknown;
+      if('set' in step)result=await evaluate(step.set,selected,context);
+      else{
+        const binding=step.with as JsonObject;
+        const args=await evaluate(binding.arguments,selected,context);
+        if(!object(args))throw new StepError('MCP arguments must be an object');
+        json(args);
+        signal.throwIfAborted();
+        result=await call(binding.name as string,args,signal);
+      }
+      signal.throwIfAborted();
+      json(result);
+      current=step.output?.as===undefined?result:await evaluate(step.output.as,result,context);
+      json(current);
+      if(step.output?.schema!==undefined&&!outputValidator(step.output.schema,'output.schema')(current))throw new StepError('Output schema validation failed');
+      if(step.export?.as!==undefined){context=await evaluate(step.export.as,current,context);json(context);}
+      signal.throwIfAborted();
+      steps.push({name,status:'completed'});
+    }catch(error){
+      if(signal.aborted)throw signal.reason;
+      throw new StepError('Step '+index+': '+(error instanceof StepError?error.message:'execution failed'));
+    }
+  }
+  return {output:current,steps};
+}
+function textValue(value:unknown):unknown{
+  if(object(value)&&value.type==='text'&&typeof value.text==='string'){
+    try{return JSON.parse(value.text);}catch{return value.text;}
+  }
+  return value;
+}
+// A duplicate text encoding is not useful. Preserve extra content rather than
+// silently dropping it; use an explicit envelope only when both are needed.
+export function normalizeMcp(raw:unknown):unknown{
+  if(!object(raw)||!Array.isArray(raw.content))throw new StepError('Invalid MCP result');
+  if(raw.isError===true)throw new StepError('MCP tool reported failure');
+  if(raw.structuredContent!==undefined){
+    const extra=raw.content.filter(v=>!isDeepStrictEqual(textValue(v),raw.structuredContent));
+    return extra.length?{structuredContent:raw.structuredContent,content:extra}:raw.structuredContent;
+  }
+  if(raw.content.length===1)return textValue(raw.content[0]);
+  return raw.content.map(textValue);
+}
+export function privateMcp(url:string,token:string,signal:AbortSignal){
+  let client:Client|undefined;
+  const call:McpCall=async(name,args)=>{
+    try{
+      signal.throwIfAborted();
+      if(!client){
+        client=new Client({name:'switchboard-multi-step',version:'0.1.0'});
+        const transport=new StreamableHTTPClientTransport(new URL(url),{
+          requestInit:{headers:{Authorization:'Bearer '+token,'X-Switchboard-Tool-Mode':'direct'}},
+          fetch: (input,init)=>fetch(input,{...init,signal:AbortSignal.any([signal,...(init?.signal?[init.signal]:[])])})
+        });
+        await client.connect(transport,{signal,timeout:10000});
+      }
+      const result=await client.callTool({name,arguments:args},undefined,{signal,timeout:Math.max(1,2147483647)});
+      return normalizeMcp(result);
+    }catch(error){
+      if(signal.aborted)throw signal.reason;
+      if(error instanceof StepError)throw error;
+      throw new StepError('MCP call failed or outcome unconfirmed');
+    }
+  };
+  return {call,close:async()=>{if(client)await client.close();}};
+}

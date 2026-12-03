@@ -40,3 +40,9 @@ export function workerBlock():string|null{
   try{return queueBlock()||(!enabled(executorGate)?'Operator pause':null);}
   catch{return 'Runtime state unavailable';}
 }
+
+export const multiStepGate=root+'/multi-step.paused';
+export function multiStepBlock():string|null{
+  try{return !lstatSync(root).isDirectory()?'Runtime state unavailable':enabled(multiStepGate)?null:'Operator pause';}
+  catch{return 'Runtime state unavailable';}
+}
