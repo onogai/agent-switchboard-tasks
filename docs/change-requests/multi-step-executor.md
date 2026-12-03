@@ -1,9 +1,9 @@
 # Change Request: Multi-step Task Execution
 
-**Revision:** 1  
+**Revision:** 2  
 **Date:** 2026-12-03  
 **Base:** `8d06b1d1ba36c3a717c3abcdf5a4c918925761af` (main)  
-**Status:** Proposed for architectural review
+**Status:** Architecture approved; independent Executor direction agreed
 
 Implementation: [Multi-step Executor — implementation plan](multi-step-executor-plan.md).
 
@@ -15,7 +15,7 @@ Let the Task author define a sequence of deterministic and agent steps. The agen
 
 ## Product behavior
 
-- **Task Definition:** describes a Task, including its execution steps. Existing single-prompt definitions remain supported without migration.
+- **Task Definition:** describes a Task, including its execution steps. A simple agent Task has one Agent Step.
 - **Job:** an execution instance in the existing queue. One Job contains the complete execution; a step is not a Job.
 - **Multi-step Executor:** executes the steps sequentially, including conditional skips and data transformations.
 - **Step:** a deterministic MCP call, an agent invocation, or a data transformation. Zero, one or several agent steps are supported.
@@ -26,9 +26,9 @@ A successful empty batch can skip all agent calls and still perform a necessary 
 ## High-level architecture
 
 ```text
-Existing Task/Job API and pg-boss
+Task/Job API and pg-boss
                  |
-          Executor (one Job)
+     Multi-step Executor (one Job)
                  |
        Sequential step execution
           /                 \
@@ -36,7 +36,7 @@ Existing Task/Job API and pg-boss
    (Core private MCP)      (Codex CLI)
 ```
 
-The existing Executor retains claim, heartbeat, deadline, cancellation, pause and exact-attempt settlement. Step execution is an in-process extension of the existing Worker, not a separate service. Keep the existing pg-boss scheduling, retry and persistence model.
+Develop the Multi-step Executor independently of the existing Executor. Both consume their own named queues in the same pg-boss installation and can operate concurrently. Reuse useful components without imposing the old execution contract on the new design. The Multi-step Executor owns one Job's claim, heartbeat, deadline, cancellation and settlement; step execution stays in its process.
 
 Use the Open Workflow Specification (OWS) as the notation for multi-step Task Definitions. Target DSL 1.0.3; verify the exact published TypeScript SDK version during the compatibility spike. Use the official SDK for parsing, types and standard validation. Use the tested jq-wasm package for conditions and JSON transformations. Implement only the small sequential execution layer and local MCP/agent bindings that the SDK does not provide. Do not invent a competing DSL or internal model without a concrete reason.
 
@@ -58,16 +58,15 @@ Preserve the existing authorization model and per-agent tool restrictions. Deter
 
 A failure stops dependent execution; no automatic step replay, compensation or resume. Native pg-boss retries remain the only retry mechanism. Acknowledgements follow successful required effects. Unknown delivery outcomes are failures/uncertainty, not grounds for blindly repeating an external effect. Do not promise exactly-once behavior.
 
-**Non-goals:** general-purpose workflow management, parallel execution, event buses, new schedulers or queues, persistent step state, recovery journals, arbitrary shell/script/container steps, remote catalogs, or a new UI. Do not implement features merely because they exist in OWS. Keep ordinary single-agent Tasks simple. No production migration or deployment as part of this design change.
+**Non-goals:** general-purpose workflow management, parallel execution, event buses, new schedulers or queue infrastructure, persistent step state, recovery journals, arbitrary shell/script/container steps, remote catalogs, or a new UI. Do not implement features merely because they exist in OWS. Keep ordinary single-agent Tasks simple. No compatibility layer or automated conversion of old Tasks; recreate individual Tasks in the new format when ready.
 
 ## Acceptance
 
-1. Existing Task Definitions, schedules, Jobs, Runner behavior and permissions remain compatible.
-2. A deterministic-only Job, and a Job whose agent steps are skipped, complete without Codex invocation or dependency on its readiness.
-3. Multiple agent steps can exchange selected structured data with independent settings; their artifacts and sessions do not overwrite each other; Job usage is aggregated.
-4. Conditional steps and deterministic data transformations work with SDK-validated definitions. Invalid or unsupported definitions fail clearly. Runtime errors never masquerade as empty data.
-5. The three scenarios above pass representative tests, including empty inputs, failed delivery/update and correct ACK ordering.
-6. Existing lifecycle guarantees and cancellation at asynchronous step boundaries are preserved. No new infrastructure, idle polling activity, durable execution protocol or unbounded retry machinery.
-7. Compare actual token/turn counts, report quality and Worker memory in representative runs. No predetermined savings target or requirement to optimize away an acceptable small memory cost.
+1. A deterministic-only Job, and a Job whose agent steps are skipped, complete without Codex invocation or dependency on its readiness.
+2. Multiple agent steps can exchange selected structured data with independent settings; their artifacts and sessions do not overwrite each other; Job usage is aggregated.
+3. Conditional steps and deterministic data transformations work with SDK-validated definitions. Invalid or unsupported definitions fail clearly. Runtime errors never masquerade as empty data.
+4. The three scenarios above pass representative tests, including empty inputs, failed delivery/update and correct ACK ordering.
+5. Each Executor claims only its own Jobs. The Multi-step Executor has correct Job settlement and cancellation at asynchronous step boundaries. No new queue infrastructure, durable execution protocol or unbounded retry machinery.
+6. Compare actual token/turn counts, report quality and Worker memory in representative runs. No predetermined savings target or requirement to optimize away an acceptable small memory cost.
 
-Review this product and architecture direction before starting implementation. Resolve remaining library, binding, readiness and authorization details in the implementation plan.
+Resolve remaining implementation details in the implementation plan.
