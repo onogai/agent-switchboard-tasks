@@ -124,15 +124,25 @@ export async function runCodex({job,deadline,signal,binary='codex',home,artifact
   return result;
 }
 
+// Cache both outcomes; this is a credential-readiness hint, not authorization.
+export function cachedReadiness(check:Runner['ready'], now=Date.now):Runner['ready'] {
+  let cached:Awaited<ReturnType<Runner['ready']>>|undefined;
+  let until=0;
+  return async()=>{
+    if(cached&&now()<until)return cached;
+    cached=await check();
+    until=now()+(cached.ready?300000:60000);
+    return cached;
+  };
+}
+
 export function createCodexRunner():Runner {
   const home=requiredEnv('CODEX_HOME'),artifacts=requiredEnv('ARTIFACTS_DIR');
   const binary=process.env.CODEX_BIN||'codex';
   const exec=promisify(execFile);
-  let readyUntil=0;
   const env={PATH:process.env.PATH,HOME:process.env.HOME,CODEX_HOME:home,LANG:'C.UTF-8'};
   return {
-    async ready(){
-      if(Date.now()<readyUntil)return {ready:true};
+    ready:cachedReadiness(async()=>{
       try{
         await exec(binary,['login','status'],{timeout:5000,maxBuffer:65536,env});
       }catch{return {ready:false,reason:'codex_login_unavailable'};}
@@ -145,9 +155,8 @@ export function createCodexRunner():Runner {
         if(!Array.isArray(servers)||!servers.some(s=>s?.name==='switchboard'&&s.enabled===true&&s.auth_status==='o_auth'))
           return {ready:false,reason:'switchboard_mcp_oauth_unavailable'};
       }catch{return {ready:false,reason:'switchboard_mcp_oauth_unavailable'};}
-      readyUntil=Date.now()+30000;
       return {ready:true};
-    },
+    }),
     run:request=>runCodex({...request,binary,home,artifacts})
   };
 }
