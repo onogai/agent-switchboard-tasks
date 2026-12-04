@@ -20,16 +20,18 @@ def contract_update(source):
             '        # Exact one-time Tasks contraction. All other validation is unchanged.\n'
             '        if (old.get("id") != "tasks" or fresh.get("id") != "tasks"\n'
             '                or old.get("services") not in {"tasks,tasksworker,tasksstepworker", "tasks,tasksstepworker"}\n'
-            '                or fresh.get("services") != "tasks,tasksstepworker"):\n'
+            '                or fresh.get("services") != "tasks,tasksstepworker"\n'
+            '                or set(_ordinary_secret_names(fresh)) != {"mcptoken", "multisteptoken"}\n'
+            '                or not {"mcptoken", "multisteptoken"} <= set(_ordinary_secret_names(old))):\n'
             '            raise AddonError("Expected Tasks service contraction only")\n'
             '        contract = lambda data: {k: v for k, v in data.items()\n'
             '                                 if k not in {"name", "state_dirs", "secret_files", "core_mcp_profile", "icon", "services"}',
         ),
         (
-            '        if (contract(fresh) != contract(old) or not previous_dirs <= fresh_dirs\\n'
+            '        if (contract(fresh) != contract(old) or not previous_dirs <= fresh_dirs\n'
             '                or not old_secrets <= fresh_secrets',
-            '        if (contract(fresh) != contract(old)\\n'
-            '                or previous_dirs - fresh_dirs - {"codexhome", "codexhome/sessions", "codexhome/archived_sessions", "artifacts"}\\n'
+            '        if (contract(fresh) != contract(old)\n'
+            '                or previous_dirs - fresh_dirs - {"codexhome", "codexhome/sessions", "codexhome/archived_sessions", "artifacts"}\n'
             '                or old_secrets - fresh_secrets - {"workertoken"}',
         ),
         (
@@ -38,15 +40,15 @@ def contract_update(source):
             '                              services=fresh["services"].split(","))',
         ),
         (
-            '        if added_secrets:\\n'
+            '        if added_secrets:\n'
             '            print("New ordinary secret files: " + ", ".join(sorted(added_secrets)))',
-            '        if "workertoken" in old_secrets - fresh_secrets:\\n'
-            '            original_config = env.read_bytes().decode("utf-8")\\n'
-            '            original_config = "".join(line for line in original_config.splitlines(keepends=True)\\n'
-            '                                      if not line.startswith("SWITCHBOARD_ADDON_SECRET_WORKERTOKEN="))\\n'
-            '            candidate_config = root / (".update-config-" + uuid4().hex)\\n'
-            '            _write_private(candidate_config, original_config)\\n'
-            '        if added_secrets:\\n'
+            '        if "workertoken" in old_secrets - fresh_secrets:\n'
+            '            original_config = env.read_bytes().decode("utf-8")\n'
+            '            original_config = "".join(line for line in original_config.splitlines(keepends=True)\n'
+            '                                      if not line.startswith("SWITCHBOARD_ADDON_SECRET_WORKERTOKEN="))\n'
+            '            candidate_config = root / (".update-config-" + uuid4().hex)\n'
+            '            _write_private(candidate_config, original_config)\n'
+            '        if added_secrets:\n'
             '            print("New ordinary secret files: " + ", ".join(sorted(added_secrets)))',
         ),
         (
