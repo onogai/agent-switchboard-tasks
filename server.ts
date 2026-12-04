@@ -105,7 +105,7 @@ function createServer() {
     `,[queue,a.task_id??null,a.state??null,a.created_from??null,a.created_to??null,a.limit+1,a.offset]);
     return {jobs:rows.slice(0,a.limit),next_offset:rows.length>a.limit?a.offset+a.limit:null};
   });
-  tool('get_job_artifact','Read a Job attempt artifact or native Codex session history. Paginate by line and line_byte_offset.',{...artifactShape,step_index:z.number().int().nonnegative()},true,a=>{const {step_index,...input}=a;return getJobArtifact(input,async id=>!!await boss.getJobById(queue,id),undefined,step_index);});
+  tool('get_job_artifact','Read a Job attempt artifact or native Codex session history. Paginate by line and line_byte_offset.',{...artifactShape,step_index:z.number().int().nonnegative()},true,a=>{const {step_index,...input}=a;return getJobArtifact(input,async id=>!!await boss.getJobById(queue,id),step_index);});
   tool('validate_definition','Validate a Task Definition without enqueueing.',{definition:payload},true,a=>{
     try{validateDefinition(a.definition);}catch(e){if(e instanceof DefinitionError)throw new QueueError(e.message);throw e;}
     return {valid:true};

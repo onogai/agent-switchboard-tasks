@@ -97,9 +97,6 @@ done
 if [[ "$mode" == --smoke ]]; then
   echo "core-e2e SKIPPED (smoke mode)" | tee -a "$LOG/results.log"
 elif empty_daemon; then
-  if ! empty_daemon; then
-    echo "core-e2e BLOCKED: residual Docker resources" | tee -a "$LOG/results.log"; fail=1; break
-  fi
   stage "core-e2e" python3 -B "$ROOT/tests/core-e2e.py"
 else
   echo 'core-e2e BLOCKED: standalone left Docker resources; no global cleanup performed' | tee -a "$LOG/results.log"; fail=1

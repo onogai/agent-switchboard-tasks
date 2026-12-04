@@ -15,9 +15,9 @@ function fixture(t:TestContext){
   const root=mkdtempSync(join(tmpdir(),'tasks-artifacts-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const roots={artifacts:join(root,'artifacts'),sessions:join(root,'sessions'),archived:join(root,'archived')};
-  const a=join(roots.artifacts,job,'0'),b=join(roots.artifacts,job,'2'),day=join(roots.sessions,'2026','11','30');
+  const a=join(roots.artifacts,job,'0','0'),b=join(roots.artifacts,job,'2','0'),day=join(roots.sessions,'2026','11','30');
   for(const d of [a,b,day,roots.archived])mkdirSync(d,{recursive:true});
-  const read=async(args:Record<string,unknown>)=>getJobArtifact(z.object(artifactShape).parse({job_id:job,artifact:'events',...args}),async id=>id===job,roots);
+  const read=async(args:Record<string,unknown>)=>getJobArtifact(z.object(artifactShape).parse({job_id:job,artifact:'events',...args}),async id=>id===job,0,roots);
   return {root,roots,a,b,day,read};
 }
 test('existing attempts, exact selection, missing and empty artifacts',async t=>{
@@ -53,7 +53,7 @@ test('bounded UTF-8 pages reconstruct long records without changing line endings
   assert.equal(result,raw);
   await assert.rejects(()=>read({line_byte_offset:MAX_PAGE_BYTES}),/UTF-8 boundary/);
 });
-test('fresh, resumed and interrupted attempts resolve native history; archived compressed rollout',async t=>{
+test('fresh and interrupted attempts resolve native history; archived compressed rollout',async t=>{
   const {a,b,day,roots,read}=fixture(t);
   const native='{"type":"session_meta","payload":{"id":"'+session+'"}}\n{"type":"event_msg","payload":{"type":"user_message"}}\n';
   writeFileSync(join(a,'events.jsonl'),JSON.stringify({type:'thread.started',thread_id:session})+'\n');

@@ -158,8 +158,8 @@ function rollout(id:string,r:Roots):Rollout{
   }catch(e){if(found)closeSync(found.fd);throw e;}
 }
 
-export async function getJobArtifact(input:Request,jobExists:(id:string)=>Promise<boolean>,r:Roots=roots,stepIndex?:number){
-  if(stepIndex!==undefined&&(!Number.isSafeInteger(stepIndex)||stepIndex<0))fail('Invalid step index');
+export async function getJobArtifact(input:Request,jobExists:(id:string)=>Promise<boolean>,stepIndex:number,r:Roots=roots){
+  if(!Number.isSafeInteger(stepIndex)||stepIndex<0)fail('Invalid step index');
   const a=z.object(artifactShape).parse(input);
   if(!uuid.test(a.job_id))fail('Invalid Job ID');
   const id=a.job_id.toLowerCase();
@@ -178,9 +178,9 @@ export async function getJobArtifact(input:Request,jobExists:(id:string)=>Promis
       if(!attempts.includes(selected))fail(a.attempt===undefined?'No recorded execution attempt for Job':'Unknown execution attempt');
       const attempt=dir(at(job!,String(selected)));
       try{
-        const step=stepIndex===undefined?undefined:optional(()=>dir(at(attempt,String(stepIndex))));
-        if(stepIndex!==undefined&&step===undefined)fail('No recorded agent artifact for step');
-        const source=step??attempt;
+        const step=optional(()=>dir(at(attempt,String(stepIndex))));
+        if(step===undefined)fail('No recorded agent artifact for step');
+        const source=step!;
         try{
         let file:Rollout;
         if(a.artifact==='session'){
@@ -193,7 +193,7 @@ export async function getJobArtifact(input:Request,jobExists:(id:string)=>Promis
           file={fd:fd!,compressed:false};
         }
         return {job_id:id,attempt:selected,artifact:a.artifact,...await page(file.fd,a,file.compressed)};
-        }finally{if(step!==undefined)closeSync(step);}
+        }finally{closeSync(source);}
       }finally{closeSync(attempt);}
     }finally{closeSync(job!);}
   }catch(e){

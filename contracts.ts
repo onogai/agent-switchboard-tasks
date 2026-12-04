@@ -4,7 +4,7 @@ import {z} from 'zod';
 export const payload = z.record(z.unknown());
 export type Payload = z.infer<typeof payload>;
 export const attemptShape = {id:z.string().uuid(),retry_count:z.number().int().nonnegative()};
-export type Attempt = z.infer<typeof attemptSchema>;
+export type Attempt = z.infer<z.ZodObject<typeof attemptShape>>;
 const claimJobSchema = z.object({...attemptShape,data:payload,priority:z.number(),heartbeat_seconds:z.number().nullable(),started_on:z.string(),expire_in_seconds:z.number()});
 export type ClaimedJob = z.infer<typeof claimJobSchema>;
 export const usageSchema = z.record(z.unknown());
