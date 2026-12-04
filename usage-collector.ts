@@ -7,12 +7,7 @@ const paths={account:'/usage',threads:'/usage/thread_usage/query_v2',history:'/u
 function seconds(name:string,fallback:number){
   const n=Number(process.env[name]);return Number.isSafeInteger(n)&&n>=1&&n<=2592000?n:fallback;
 }
-export function startUsageCollector(kind:WorkerKind,home:string){
-  const abort=new AbortController(),signal=abort.signal;
-  const intervals={account:seconds('USAGE_ACCOUNT_SECONDS',900),threads:seconds('USAGE_THREADS_SECONDS',3600),history:seconds('USAGE_HISTORY_SECONDS',86400)};
-  const due={account:0,threads:0,history:0};
-  const delay=seconds('USAGE_THREAD_DELAY_SECONDS',21600),horizon=seconds('USAGE_THREAD_HORIZON_SECONDS',604800);
-  async function cycle(endpoint:Endpoint){
+export async function collectUsage(kind:WorkerKind,home:string,endpoint:Endpoint,signal:AbortSignal,delay=21600,horizon=604800){
     const auth=await credentials(home);if(!auth)return;
     const scope={worker_id:workerIdentity(kind),provider:'openai',account_id:auth.account_id};
     async function observe(request:Record<string,unknown>){
@@ -40,12 +35,17 @@ export function startUsageCollector(kind:WorkerKind,home:string){
       if(i+20<threads.length)await sleep(1000,undefined,{signal});
     }
   }
+export function startUsageCollector(kind:WorkerKind,home:string){
+  const abort=new AbortController(),signal=abort.signal;
+  const intervals={account:seconds('USAGE_ACCOUNT_SECONDS',900),threads:seconds('USAGE_THREADS_SECONDS',3600),history:seconds('USAGE_HISTORY_SECONDS',86400)};
+  const due={account:0,threads:0,history:0};
+  const delay=seconds('USAGE_THREAD_DELAY_SECONDS',21600),horizon=seconds('USAGE_THREAD_HORIZON_SECONDS',604800);
   const done=(async()=>{
     while(!signal.aborted){
       for(const endpoint of ['account','threads','history'] as const){
         if(signal.aborted)break;
         if(Date.now()<due[endpoint])continue;
-        try{await cycle(endpoint);}catch{if(!signal.aborted)console.error('Usage collection unconfirmed:',endpoint);}
+        try{await collectUsage(kind,home,endpoint,signal,delay,horizon);}catch{if(!signal.aborted)console.error('Usage collection unconfirmed:',endpoint);}
         due[endpoint]=Date.now()+intervals[endpoint]*1000;
       }
       try{await sleep(1000,undefined,{signal});}catch{return;}
