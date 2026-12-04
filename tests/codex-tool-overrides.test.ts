@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {buildCodexToolOverrides,verifyNativeAppPolicy} from '../codex-tool-overrides.js';
 
 const app='apps.connector_947e0d954944416db111db556030eea6';
-test('legacy jobs keep MCP defaults and disable native apps',()=>{
+test('MCP-only agent steps disable native apps',()=>{
   assert.deepEqual(buildCodexToolOverrides(undefined),['-c','features.apps=false']);
   assert.deepEqual(buildCodexToolOverrides(['rss_get_headlines']),['-c','mcp_servers.switchboard.enabled_tools=["rss_get_headlines"]','-c','features.apps=false']);
 });

@@ -1,23 +1,461 @@
 [
-  {"name":"create_job","description":"Enqueue a standalone Job for execution by a worker.","inputSchema":{"type":"object","properties":{"data":{"type":"object","additionalProperties":{}},"priority":{"type":"integer","minimum":0,"maximum":100,"default":0},"retry_limit":{"type":"integer","minimum":0,"maximum":10,"default":1},"heartbeat_seconds":{"type":"integer","minimum":10,"maximum":86400},"expire_in_seconds":{"type":"integer","minimum":10,"maximum":1209600},"retention_seconds":{"type":"integer","minimum":1,"maximum":1209600}},"required":["data"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":false,"destructiveHint":true},"execution":{"taskSupport":"forbidden"}},
-  {"name":"upsert_task","description":"Create or replace a scheduled Task that generates Jobs. missed=once coalesces scheduler downtime, not legacy merge_next.","inputSchema":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":100},"cron":{"type":"string","minLength":1},"timezone":{"type":"string","default":"UTC"},"missed":{"type":"string","enum":["skip","once"],"default":"skip"},"data":{"type":"object","additionalProperties":{}},"priority":{"type":"integer","minimum":0,"maximum":100,"default":0},"retry_limit":{"type":"integer","minimum":0,"maximum":10,"default":1},"heartbeat_seconds":{"type":"integer","minimum":10,"maximum":86400},"expire_in_seconds":{"type":"integer","minimum":10,"maximum":1209600},"retention_seconds":{"type":"integer","minimum":1,"maximum":1209600}},"required":["key","cron","data"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":false,"destructiveHint":true},"execution":{"taskSupport":"forbidden"}},
-  {"name":"delete_task","description":"Delete a scheduled Task; already generated Jobs are unaffected.","inputSchema":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":100}},"required":["key"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":false,"destructiveHint":true},"execution":{"taskSupport":"forbidden"}},
-  {"name":"get_usage_observations","description":"Read original provider usage observations for research. Use filters and small pages; observations are snapshots, not deltas.","inputSchema":{"type":"object","properties":{"endpoint":{"type":"string","enum":["account","threads","history"]},"worker_id":{"type":"string","minLength":1,"maxLength":256},"account_id":{"$ref":"#/properties/worker_id"},"since":{"type":"string","format":"date-time"},"until":{"$ref":"#/properties/since"},"limit":{"type":"integer","minimum":1,"maximum":20,"default":5},"offset":{"type":"integer","minimum":0,"default":0}},"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":true,"destructiveHint":false},"execution":{"taskSupport":"forbidden"}},
-  {"name":"list_tasks","description":"List scheduled Task definitions.","inputSchema":{"type":"object","properties":{},"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":true,"destructiveHint":false},"execution":{"taskSupport":"forbidden"}},
-  {"name":"get_task","description":"Read one scheduled Task definition.","inputSchema":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":100}},"required":["key"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":true,"destructiveHint":false},"execution":{"taskSupport":"forbidden"}},
-  {"name":"preview_task","description":"Preview future occurrences without creating a schedule.","inputSchema":{"type":"object","properties":{"cron":{"type":"string","minLength":1},"timezone":{"type":"string","default":"UTC"},"count":{"type":"integer","minimum":1,"maximum":20,"default":5}},"required":["cron"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":true,"destructiveHint":false},"execution":{"taskSupport":"forbidden"}},
-  {"name":"claim_job","description":"Claim one ready job; retain id and retry_count for all outcome calls.","inputSchema":{"type":"object","properties":{},"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":false,"destructiveHint":true},"execution":{"taskSupport":"forbidden"}},
-  {"name":"heartbeat_job","description":"Renew heartbeat for exact attempt, not absolute execution timeout.","inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"retry_count":{"type":"integer","minimum":0}},"required":["id","retry_count"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":false,"destructiveHint":true},"execution":{"taskSupport":"forbidden"}},
-  {"name":"complete_job","description":"Complete exact attempt with structured result.","inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"retry_count":{"type":"integer","minimum":0},"result":{"type":"object","additionalProperties":{},"default":{}}},"required":["id","retry_count"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":false,"destructiveHint":true},"execution":{"taskSupport":"forbidden"}},
-  {"name":"fail_job","description":"Fail exact attempt, subject to retry policy.","inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"retry_count":{"type":"integer","minimum":0},"error":{"type":"string","minLength":1}},"required":["id","retry_count","error"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":false,"destructiveHint":true},"execution":{"taskSupport":"forbidden"}},
-  {"name":"get_job","description":"Read stored job metadata and result.","inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"}},"required":["id"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":true,"destructiveHint":false},"execution":{"taskSupport":"forbidden"}},
-  {"name":"list_jobs","description":"List recent job executions, newest first. Use get_job for full results.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"},"state":{"type":"string","enum":["created","retry","active","completed","cancelled","failed"]},"created_from":{"type":"string","format":"date-time"},"created_to":{"type":"string","format":"date-time"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":20},"offset":{"type":"integer","minimum":0,"maximum":2147483647,"default":0}},"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":true,"destructiveHint":false},"execution":{"taskSupport":"forbidden"}},
-  {"name":"get_job_artifact","description":"Read a Job attempt artifact or native Codex session history. Paginate by line and line_byte_offset.","inputSchema":{"type":"object","properties":{"job_id":{"type":"string","format":"uuid"},"artifact":{"type":"string","enum":["events","stderr","final","metadata","session"]},"attempt":{"type":"integer","minimum":0,"maximum":9007199254740991},"offset":{"type":"integer","minimum":0,"maximum":9007199254740991,"default":0},"limit":{"type":"integer","minimum":1,"maximum":500,"default":50},"line_byte_offset":{"type":"integer","minimum":0,"maximum":9007199254740991,"default":0}},"required":["job_id","artifact"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":true,"destructiveHint":false},"execution":{"taskSupport":"forbidden"}},
-  {"name":"validate_definition","description":"Validate a Multi-step Task Definition without enqueueing.","inputSchema":{"type":"object","properties":{"definition":{"type":"object","additionalProperties":{}}},"required":["definition"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":true,"destructiveHint":false},"execution":{"taskSupport":"forbidden"}},
-  {"name":"create_multi_step_job","description":"Enqueue a Multi-step Job.","inputSchema":{"type":"object","properties":{"definition":{"type":"object","additionalProperties":{}},"input":{"type":"object","additionalProperties":{},"default":{}},"priority":{"type":"integer","minimum":0,"maximum":100,"default":0},"retry_limit":{"type":"integer","minimum":0,"maximum":10,"default":0},"heartbeat_seconds":{"type":"integer","minimum":10,"maximum":86400},"expire_in_seconds":{"type":"integer","minimum":10,"maximum":1209600},"retention_seconds":{"type":"integer","minimum":1,"maximum":1209600}},"required":["definition"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":false,"destructiveHint":true},"execution":{"taskSupport":"forbidden"}},
-  {"name":"upsert_multi_step_task","description":"Create or replace a Multi-step schedule.","inputSchema":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":100},"cron":{"type":"string","minLength":1},"timezone":{"type":"string","default":"UTC"},"missed":{"type":"string","enum":["skip","once"],"default":"skip"},"definition":{"type":"object","additionalProperties":{}},"input":{"type":"object","additionalProperties":{},"default":{}},"priority":{"type":"integer","minimum":0,"maximum":100,"default":0},"retry_limit":{"type":"integer","minimum":0,"maximum":10,"default":0},"heartbeat_seconds":{"type":"integer","minimum":10,"maximum":86400},"expire_in_seconds":{"type":"integer","minimum":10,"maximum":1209600},"retention_seconds":{"type":"integer","minimum":1,"maximum":1209600}},"required":["key","cron","definition"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":false,"destructiveHint":true},"execution":{"taskSupport":"forbidden"}},
-  {"name":"delete_multi_step_task","description":"Delete a Multi-step schedule; generated Jobs are unaffected.","inputSchema":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":100}},"required":["key"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":false,"destructiveHint":true},"execution":{"taskSupport":"forbidden"}},
-  {"name":"list_multi_step_tasks","description":"List Multi-step schedules.","inputSchema":{"type":"object","properties":{},"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":true,"destructiveHint":false},"execution":{"taskSupport":"forbidden"}},
-  {"name":"get_multi_step_task","description":"Read one Multi-step schedule.","inputSchema":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":100}},"required":["key"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":true,"destructiveHint":false},"execution":{"taskSupport":"forbidden"}},
-  {"name":"get_multi_step_job","description":"Read a Multi-step Job and result.","inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"}},"required":["id"],"additionalProperties":false,"$schema":"http://json-schema.org/draft-07/schema#"},"annotations":{"readOnlyHint":true,"destructiveHint":false},"execution":{"taskSupport":"forbidden"}}
+  {
+    "name": "get_usage_observations",
+    "description": "Read original provider usage observations for research. Use filters and small pages; observations are snapshots, not deltas.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "enum": [
+            "account",
+            "threads",
+            "history"
+          ]
+        },
+        "worker_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "account_id": {
+          "$ref": "#/properties/worker_id"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "until": {
+          "$ref": "#/properties/since"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 5
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "preview_schedule",
+    "description": "Preview future occurrences without creating a schedule.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "cron": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timezone": {
+          "type": "string",
+          "default": "UTC"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 5
+        }
+      },
+      "required": [
+        "cron"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_jobs",
+    "description": "List recent job executions, newest first. Use get_job for full results.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "created",
+            "retry",
+            "active",
+            "completed",
+            "cancelled",
+            "failed"
+          ]
+        },
+        "created_from": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "created_to": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 20
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647,
+          "default": 0
+        }
+      },
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_job_artifact",
+    "description": "Read an agent step artifact or native Codex session history. attempt_index starts at 0; omitted selects the latest recorded attempt. step_index is the zero-based Definition step index. Paginate by line and line_byte_offset.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "artifact": {
+          "type": "string",
+          "enum": [
+            "events",
+            "stderr",
+            "final",
+            "metadata",
+            "session"
+          ]
+        },
+        "attempt_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "default": 50
+        },
+        "line_byte_offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "step_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "job_id",
+        "artifact",
+        "step_index"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "validate_definition",
+    "description": "Validate a Task Definition without enqueueing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "definition": {
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "definition"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "create_job",
+    "description": "Enqueue a Job.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "definition": {
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "input": {
+          "type": "object",
+          "additionalProperties": {},
+          "default": {}
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 0
+        },
+        "retry_limit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 0
+        },
+        "heartbeat_seconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 86400
+        },
+        "expire_in_seconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 1209600
+        },
+        "retention_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1209600
+        }
+      },
+      "required": [
+        "definition"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "upsert_task",
+    "description": "Create or replace a Task schedule.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "cron": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timezone": {
+          "type": "string",
+          "default": "UTC"
+        },
+        "missed": {
+          "type": "string",
+          "enum": [
+            "skip",
+            "once"
+          ],
+          "default": "skip"
+        },
+        "definition": {
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "input": {
+          "type": "object",
+          "additionalProperties": {},
+          "default": {}
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 0
+        },
+        "retry_limit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 0
+        },
+        "heartbeat_seconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 86400
+        },
+        "expire_in_seconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 1209600
+        },
+        "retention_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1209600
+        }
+      },
+      "required": [
+        "task_id",
+        "cron",
+        "definition"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "delete_task",
+    "description": "Delete a Task schedule; generated Jobs are unaffected.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_tasks",
+    "description": "List Task schedules.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_task",
+    "description": "Read one Task schedule.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_job",
+    "description": "Read a Job and result.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  }
 ]

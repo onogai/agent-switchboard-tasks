@@ -23,21 +23,21 @@ export function usageStorage(db:Db){
         fetched_at timestamptz NOT NULL, payload jsonb NOT NULL,
         PRIMARY KEY(worker_kind,worker_id,observation_id))`);
     },
-    async execution(kind:string,a:z.infer<z.ZodObject<typeof executionShape>>){
+    async recordAgentExecution(a:z.infer<z.ZodObject<typeof executionShape>>){
       await db.executeSql(`INSERT INTO usage_analytics.executions
         (worker_kind,execution_id,worker_id,provider,account_id,job_id,task_id,session_id,session_created_at,finished_at,payload)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb) ON CONFLICT DO NOTHING`,
-        [kind,a.execution_id,a.worker_id,a.provider,a.account_id,a.job_id,a.task_id,a.session_id,a.session_created_at,a.finished_at,JSON.stringify(a)]);
+        ['multistep',a.execution_id,a.worker_id,a.provider,a.account_id,a.job_id,a.task_id,a.session_id,a.session_created_at,a.finished_at,JSON.stringify(a)]);
       return {accepted:true};
     },
-    async observation(kind:string,a:z.infer<z.ZodObject<typeof observationShape>>){
+    async recordProviderObservation(a:z.infer<z.ZodObject<typeof observationShape>>){
       await db.executeSql(`INSERT INTO usage_analytics.observations
         (worker_kind,observation_id,worker_id,provider,account_id,endpoint,fetched_at,payload)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb) ON CONFLICT DO NOTHING`,
-        [kind,a.observation_id,a.worker_id,a.provider,a.account_id,a.endpoint,a.fetched_at,JSON.stringify(a)]);
+        ['multistep',a.observation_id,a.worker_id,a.provider,a.account_id,a.endpoint,a.fetched_at,JSON.stringify(a)]);
       return {accepted:true};
     },
-    async observations(a:z.infer<z.ZodObject<typeof observationReadShape>>){
+    async listProviderObservations(a:z.infer<z.ZodObject<typeof observationReadShape>>){
       const {rows}=await db.executeSql(`SELECT worker_kind,payload FROM usage_analytics.observations
         WHERE ($1::text IS NULL OR endpoint=$1) AND ($2::text IS NULL OR worker_id=$2)
         AND ($3::text IS NULL OR account_id=$3) AND ($4::timestamptz IS NULL OR fetched_at >= $4)
@@ -46,14 +46,14 @@ export function usageStorage(db:Db){
         [a.endpoint??null,a.worker_id??null,a.account_id??null,a.since??null,a.until??null,a.limit+1,a.offset]);
       return {observations:rows.slice(0,a.limit),next_offset:rows.length>a.limit?a.offset+a.limit:null};
     },
-    async sessions(kind:string,a:z.infer<z.ZodObject<typeof sessionQueryShape>>){
+    async listSessionsForUsagePolling(a:z.infer<z.ZodObject<typeof sessionQueryShape>>){
       const {rows}=await db.executeSql(`SELECT session_id AS thread_id,min(session_created_at) AS created_at
         FROM usage_analytics.executions WHERE worker_kind=$1 AND worker_id=$2 AND provider=$3 AND account_id=$4
         AND session_id IS NOT NULL AND session_created_at IS NOT NULL
         GROUP BY session_id HAVING min(finished_at)<=now()-($5::int*interval '1 second')
         AND max(finished_at)>=now()-($6::int*interval '1 second')
         ORDER BY min(session_created_at),session_id`,
-        [kind,a.worker_id,a.provider,a.account_id,a.delay_seconds,a.horizon_seconds]);
+        ['multistep',a.worker_id,a.provider,a.account_id,a.delay_seconds,a.horizon_seconds]);
       return {threads:rows};
     }
   };

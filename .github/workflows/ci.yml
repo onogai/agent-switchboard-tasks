@@ -1,6 +1,7 @@
 name: Tasks CI
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -28,7 +29,7 @@ jobs:
           grep -Eq '^# pass ([89]|[1-9][0-9]+)$' /tmp/tasks-unit.log
           grep -q '^# fail 0$' /tmp/tasks-unit.log
           grep -q '^# skipped 0$' /tmp/tasks-unit.log
-          bash -n tests/standalone.sh && bash -n tests/run-vm-suite.sh && sh -n worker-entry.sh
+          bash -n tests/standalone.sh && bash -n tests/run-vm-suite.sh
           python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("tests/core-e2e.py").read_text())'
   standalone:
     runs-on: ubuntu-latest
