@@ -1,3 +1,4 @@
+import {credentials,reportExecution} from './usage-client.js';
 import {errorCode,eventSchema,finalResultSchema,savedSessionSchema,type RunnerRequest,type RunnerResult,type Usage} from './contracts.js';
 import { spawn,execFile } from 'node:child_process';
 import {promisify} from 'node:util';
@@ -40,10 +41,12 @@ export async function runCodex({job,deadline,signal,binary='codex',home,artifact
     if(!uuid.test(saved.session_id))throw Error('Invalid saved session');
     resume=saved.session_id;
   }
+  let launched=false,accountId:string|null=null;
   let sessionId:string|null=resume,usage:Usage|null=null,turnComplete=false,turnFailed=false,reason:string|null=null;
   const finish=(status:RunnerResult['status'],summary:string,exitCode:number|null=null):RunnerResult=>{
     const result={status,summary,session_id:sessionId,usage,duration_ms:Date.now()-started,exit_code:exitCode,artifact_ref:job.id+'/'+job.retry_count};
     atomic(join(dir,'metadata.json'),result);
+    if(launched)reportExecution('legacy',home,accountId,{execution_id:job.id+'/'+job.retry_count,job_id:job.id,task_id:typeof data.task_id==='string'?data.task_id:null,attempt:job.retry_count,step_index:null,step_name:null,session_id:sessionId,started_at:new Date(started).toISOString(),finished_at:new Date().toISOString(),model:null,reasoning_effort:null,usage,status});
     return result;
   };
   if(typeof data.instructions!=='string'||!data.instructions.trim())return finish('failed','Missing data.instructions');
@@ -65,6 +68,8 @@ export async function runCodex({job,deadline,signal,binary='codex',home,artifact
   args.push('-');
   const prompt=data.instructions+'\n\nExecution contract: report succeeded only after every required action and verification is complete; otherwise report failed and describe the blocker. Return the requested status/summary JSON. For Switchboard tool calls supporting _task_id, use '+job.id.replaceAll('-','')+'.';
   // Only fixed CLI options and the validated tool allowlist; no shell command.
+  accountId=(await credentials(home))?.account_id??null;
+  launched=true;
   const child=spawn(binary,args,{cwd,env:{PATH:process.env.PATH,HOME:process.env.HOME,CODEX_HOME:home,LANG:'C.UTF-8'},stdio:['pipe','pipe','pipe'],detached:true});
   let killTimer:NodeJS.Timeout|undefined,timeout:NodeJS.Timeout,logBytes=0,line='';
   const kill=(sig:NodeJS.Signals)=>{if(child.pid)try{process.kill(-child.pid,sig);}catch(e){if(errorCode(e)!=='ESRCH')throw e;}};

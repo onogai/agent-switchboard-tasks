@@ -2,7 +2,7 @@ import {z} from 'zod';
 const id=z.string().min(1).max(256);
 const timestamp=z.string().datetime({offset:true});
 const scope={worker_id:id,provider:z.literal('openai'),account_id:id};
-export const executionShape={...scope,execution_id:id,job_id:z.string().uuid(),task_id:id.nullable(),attempt:z.number().int().nonnegative(),step_index:z.number().int().nonnegative().nullable(),step_name:id.nullable(),session_id:id.nullable(),session_created_at:timestamp.nullable(),started_at:timestamp,finished_at:timestamp,model:id.nullable(),reasoning_effort:id.nullable(),usage:z.record(z.number().finite().nonnegative()),status:z.enum(['succeeded','failed'])};
+export const executionShape={...scope,account_id:id.nullable(),execution_id:id,job_id:z.string().uuid(),task_id:id.nullable(),attempt:z.number().int().nonnegative(),step_index:z.number().int().nonnegative().nullable(),step_name:id.nullable(),session_id:id.nullable(),session_created_at:timestamp.nullable(),started_at:timestamp,finished_at:timestamp,model:id.nullable(),reasoning_effort:id.nullable(),usage:z.record(z.unknown()),status:z.enum(['succeeded','failed'])};
 export const observationShape={...scope,observation_id:z.string().uuid(),endpoint:z.enum(['account','threads','history']),request:z.record(z.unknown()),fetched_at:timestamp,http_status:z.number().int().min(100).max(599),response:z.unknown().refine(v=>v!==undefined)};
 export const sessionQueryShape={...scope,delay_seconds:z.number().int().min(0).max(604800).default(21600),horizon_seconds:z.number().int().min(1).max(2592000).default(604800)};
 type Db={executeSql:(sql:string,values?:any[])=>Promise<{rows:any[]}>};
@@ -12,7 +12,7 @@ export function usageStorage(db:Db){
       await db.executeSql('CREATE SCHEMA IF NOT EXISTS usage_analytics');
       await db.executeSql(`CREATE TABLE IF NOT EXISTS usage_analytics.executions (
         worker_kind text NOT NULL, execution_id text NOT NULL, worker_id text NOT NULL,
-        provider text NOT NULL, account_id text NOT NULL, job_id uuid NOT NULL,
+        provider text NOT NULL, account_id text, job_id uuid NOT NULL,
         task_id text, session_id text, session_created_at timestamptz, finished_at timestamptz NOT NULL,
         payload jsonb NOT NULL, PRIMARY KEY(worker_kind,worker_id,execution_id))`);
       await db.executeSql(`CREATE INDEX IF NOT EXISTS usage_execution_scope ON usage_analytics.executions(worker_kind,worker_id,provider,account_id,finished_at)`);

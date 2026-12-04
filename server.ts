@@ -152,7 +152,7 @@ function createServer() {
     if(!id)throw new QueueError('Job not enqueued');return {id};
   });
   tool('upsert_multi_step_task','Create or replace a Multi-step schedule.',{key,cron:z.string().min(1),timezone:z.string().default('UTC'),missed:z.enum(['skip','once']).default('skip'),...definitionShape,...multiOpts},false,async a=>{
-    await boss.schedule(multiStepQueue,a.cron,multiData(a),{...jobOptions(a),key:a.key,tz:a.timezone,missed:a.missed});
+    await boss.schedule(multiStepQueue,a.cron,{...multiData(a),task_id:a.key},{...jobOptions(a),key:a.key,tz:a.timezone,missed:a.missed});
     return {task:await boss.getSchedule(multiStepQueue,a.key)};
   });
   tool('delete_multi_step_task','Delete a Multi-step schedule; generated Jobs are unaffected.',{key},false,async a=>{await boss.unschedule(multiStepQueue,a.key);return {removed:true};});
