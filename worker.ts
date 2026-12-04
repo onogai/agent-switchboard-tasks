@@ -6,10 +6,10 @@ import {executeDefinition,privateMcp} from './multi-step-execution.js';
 import {DefinitionError,StepError} from './multi-step-definition.js';
 import {runAgent} from './runner.js';
 
-const token=readFileSync(requiredEnv('MULTI_STEP_WORKER_TOKEN_FILE'),'utf8').trim();
+const token=readFileSync(requiredEnv('WORKER_TOKEN_FILE'),'utf8').trim();
 const coreToken=readFileSync(requiredEnv('CORE_MCP_TOKEN_FILE'),'utf8').trim();
 if(token.length<32||coreToken.length<32)throw Error('Missing or weak Task credential');
-const base=requiredEnv('MULTI_STEP_WORKER_URL');
+const base=requiredEnv('WORKER_URL');
 const core=process.env.CORE_MCP_URL??'http://mcp:8767/mcp';
 const home=requiredEnv('CODEX_HOME'),artifacts=requiredEnv('ARTIFACTS_DIR'),binary=process.env.CODEX_BIN??'codex';
 const timeout=5000;
@@ -57,7 +57,7 @@ async function run(job:ClaimedJob){
     console.log('Task settled',job.id,job.retry_count,error===undefined?'completed':'failed');
   }catch{console.error('Task settlement unconfirmed');}
 }
-const stopCollector=startUsageCollector('multistep',home);
+const stopCollector=startUsageCollector(home);
 try{
 console.log('Task Executor ready');
 while(!stopping){

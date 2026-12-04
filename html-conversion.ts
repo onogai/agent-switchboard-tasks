@@ -21,7 +21,7 @@ function markdownLiteral(s:string) {
 // unsupported markup rather than silently discard content.
 export function convertHtml(html:string,mode:'markdown'|'text') {
   if(mode!=='markdown'&&mode!=='text')throw Error('Invalid conversion');
-  const literal=mode==='markdown'?markdownLiteral:s=>s;
+  const literal=mode==='markdown'?markdownLiteral:(s:string)=>s;
   const tokens=html.match(/<(?:[^<>"']|"[^"]*"|'[^']*')*>|[^<]+|</g)||[];
   let out='';let link:{url:string,label:string}|null=null;
   for(const token of tokens){

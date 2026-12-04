@@ -95,7 +95,7 @@ export async function runAgent({index,name,config,input,schema}:AgentRequest,o:R
     if(error instanceof StepError)throw error;
     return fail('Agent execution failed');
   }finally{
-    if(launched)reportExecution('multistep',o.home,accountId,{execution_id:o.jobId+'/'+o.attempt+'/'+index,job_id:o.jobId,task_id:o.taskId??null,attempt:o.attempt,step_index:index,step_name:name,session_id:sessionId,started_at:new Date(started).toISOString(),finished_at:new Date().toISOString(),model:config.model??null,reasoning_effort:config.reasoning_effort??null,usage,status:success?'succeeded':'failed'});
+    if(launched)reportExecution(o.home,accountId,{execution_id:o.jobId+'/'+o.attempt+'/'+index,job_id:o.jobId,task_id:o.taskId??null,attempt:o.attempt,step_index:index,step_name:name,session_id:sessionId,started_at:new Date(started).toISOString(),finished_at:new Date().toISOString(),model:config.model??null,reasoning_effort:config.reasoning_effort??null,usage,status:success?'succeeded':'failed'});
     writeFileSync(join(dir,'metadata.json'),JSON.stringify({name,status:success?'succeeded':'failed',reason:reason??null,session_id:sessionId,usage,duration_ms:Date.now()-started,exit_code:exitCode},null,2),{mode:0o600});
   }
 }

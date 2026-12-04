@@ -1,6 +1,5 @@
 import {open,readdir,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-export type WorkerKind='multistep'; // persisted telemetry identity
 export async function credentials(home:string){
   try{
     const {tokens}=JSON.parse(await readFile(join(home,'auth.json'),'utf8'));
@@ -8,10 +7,9 @@ export async function credentials(home:string){
   }catch{}
   return null;
 }
-export function workerIdentity(kind:WorkerKind){return process.env.USAGE_WORKER_ID||kind;}
-export async function usageRequest(kind:WorkerKind,path:string,body:unknown,signal?:AbortSignal){
-  const prefix='MULTI_STEP_WORKER';
-  const base=process.env[prefix+'_URL'],file=process.env[prefix+'_TOKEN_FILE'];
+export function workerIdentity(){return process.env.USAGE_WORKER_ID||'multistep';}
+export async function usageRequest(path:string,body:unknown,signal?:AbortSignal){
+  const base=process.env.WORKER_URL,file=process.env.WORKER_TOKEN_FILE;
   if(!base||!file)throw Error('Usage backend unavailable');
   const token=(await readFile(file,'utf8')).trim();
   const timeout=AbortSignal.timeout(3000);
@@ -42,10 +40,10 @@ export async function sessionCreatedAt(home:string,id:string):Promise<string|nul
   try{return await visit(join(home,'sessions'),0);}catch{return null;}
 }
 type Execution={execution_id:string;job_id:string;task_id:string|null;attempt:number;step_index:number|null;step_name:string|null;session_id:string|null;started_at:string;finished_at:string;model:string|null;reasoning_effort:string|null;usage:Record<string,unknown>|null;status:'succeeded'|'failed'};
-export function reportExecution(kind:WorkerKind,home:string,accountId:string|null,execution:Execution){
+export function reportExecution(home:string,accountId:string|null,execution:Execution){
   // Best effort, never await telemetry in the job settlement path.
   void (async()=>{
     const session_created_at=execution.session_id?await sessionCreatedAt(home,execution.session_id):null;
-    await usageRequest(kind,'execution',{...execution,usage:execution.usage??{},worker_id:workerIdentity(kind),provider:'openai',account_id:accountId,session_created_at});
+    await usageRequest('execution',{...execution,usage:execution.usage??{},worker_id:workerIdentity(),provider:'openai',account_id:accountId,session_created_at});
   })().catch(()=>console.error('Usage execution report unconfirmed'));
 }
