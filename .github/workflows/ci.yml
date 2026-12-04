@@ -30,7 +30,8 @@ jobs:
           grep -q '^# fail 0$' /tmp/tasks-unit.log
           grep -q '^# skipped 0$' /tmp/tasks-unit.log
           bash -n tests/standalone.sh && bash -n tests/run-vm-suite.sh
-          python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("tests/core-e2e.py").read_text())'
+          node --check ui/app.js
+          python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("tests/operator-manager-e2e.py").read_text())'
   standalone:
     runs-on: ubuntu-latest
     timeout-minutes: 25

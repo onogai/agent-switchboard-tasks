@@ -13,6 +13,7 @@ services:
       PGUSER: "${SWITCHBOARD_POSTGRES_USER:?}"
       PGPASSWORD_FILE: /run/secrets/pgpassword
       MCP_TOKEN_FILE: /run/secrets/mcptoken
+      ADMIN_TOKEN_FILE: /run/secrets/admintoken
       EXECUTOR_TOKEN_FILE: /run/secrets/multisteptoken
     volumes:
       - type: bind
@@ -23,6 +24,10 @@ services:
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/pgpassword"
         target: /run/secrets/pgpassword
+        read_only: true
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/admintoken"
+        target: /run/secrets/admintoken
         read_only: true
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/mcptoken"

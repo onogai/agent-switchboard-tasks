@@ -1,0 +1,5 @@
+# Tasks operator console
+
+One runtime, one Task identity (task_id). Tasks / Jobs / Usage in existing Manager add-on proxy, no Core changes, no editor. Pause schedule creation only, preserve definition/options, no replay on resume, existing Jobs unaffected. Shared MCP/UI operations: set_task_paused and run_task. Global Executor claim status read-only. Last actual Job includes manual runs. Use shared listJobs, no legacy queue or type filter. Usage reflects local recorded agent-step telemetry with coverage and requested model, not provider billing. Keep historical physical names and records. Direct UI routes require dedicated admin credential; Manager PIN/CSRF. Test real PostgreSQL pause, restart, manual job, auth and representative managed UI upgrade.
+
+Paused Tasks use a dedicated minimal store (`tasks_admin.paused_tasks`) with task identity, schedule, definition/input, options and timestamps. pg-boss owns live schedule cursors. Both APIs share the Task and Job operations; last actual Job comes from history, not the scheduler's last-job pointer. The completed one-time service contraction remains available in its historical revision only.

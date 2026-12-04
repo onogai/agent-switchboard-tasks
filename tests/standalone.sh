@@ -35,6 +35,8 @@ umask 077
 mkdir -p "$SWITCHBOARD_ADDON_STATE"/{secrets,runtime,stepcodexhome/sessions,stepcodexhome/archived_sessions,stepartifacts}
 for name in pgpassword mcptoken multisteptoken; do openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/$name"; done
 printf '%s\n' 'disposable-fixture-core-token-not-production' > "$SWITCHBOARD_ADDON_STATE/secrets/coretoken"
+openssl rand -hex 32 > "$SWITCHBOARD_ADDON_STATE/secrets/admintoken"
+chmod 600 "$SWITCHBOARD_ADDON_STATE/secrets/admintoken"
 adminfile="$SWITCHBOARD_ADDON_STATE/admin"
 openssl rand -hex 32 > "$adminfile"
 # Official image reads the secret as root then drops to postgres. Mount only to the fixture.
@@ -204,4 +206,10 @@ dc exec -T tasks node /app/tests/task-smoke.js
 dc exec -T tasks node /app/tests/usage-smoke.js
 test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name metadata.json | wc -l)" -eq 13
 test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name final.json | wc -l)" -eq 12
+dc exec -T tasks node executor-control.js pause
+dc exec -T tasks node /app/tests/operator-smoke.js seed
+dc restart tasks
+wait_queue
+dc exec -T tasks node /app/tests/operator-smoke.js verify
+dc exec -T tasks node executor-control.js resume
 echo 'PASS single Task runtime and usage'

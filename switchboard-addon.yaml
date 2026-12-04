@@ -6,9 +6,13 @@ compose: compose.addon.yaml
 service: tasks
 services: tasks,tasksstepworker
 state_dirs: runtime,stepcodexhome,stepcodexhome/sessions,stepcodexhome/archived_sessions,stepartifacts
-secret_files: mcptoken,multisteptoken
+secret_files: mcptoken,multisteptoken,admintoken
 core_mcp_profile: unattended
 postgres: true
 mcp_auth: bearer
 mcp_port: 8776
 mcp_path: /mcp
+ui_title: Tasks
+ui_port: 8776
+ui_path: /internal/ui
+ui_secret: admintoken

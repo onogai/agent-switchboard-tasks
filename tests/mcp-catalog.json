@@ -434,6 +434,62 @@
     }
   },
   {
+    "name": "set_task_paused",
+    "description": "Pause or resume scheduled Job creation. Existing Jobs are unaffected; resume does not catch up the paused period.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "paused": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "task_id",
+        "paused"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "run_task",
+    "description": "Enqueue a Job from the stored Task even when its schedule is paused.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
     "name": "get_job",
     "description": "Read a Job and result.",
     "inputSchema": {

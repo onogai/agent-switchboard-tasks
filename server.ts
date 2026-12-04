@@ -11,6 +11,9 @@ import { z } from 'zod';
 import {databaseConfig,safeError,QueueError} from './db-config.js';
 import {artifactShape,getJobArtifact} from './job-artifacts.js';
 import {validateDefinition,DefinitionError} from './definition.js';
+import {scheduleControl,taskQueue} from './schedule-control.js';
+import {jobListShape,listJobs,getJob} from './job-query.js';
+import {operatorApi} from './operator-api.js';
 import {claimBlockReason} from './claim-gate.js';
 
 function secret(name:string) {
@@ -21,20 +24,18 @@ function secret(name:string) {
 const fatal=(error:unknown):never=>{console.error('Tasks startup/runtime:',safeError(error));process.exit(1);};
 process.on('unhandledRejection',fatal);
 process.on('uncaughtException',fatal);
-const token=secret('MCP_TOKEN_FILE'),executorToken=secret('EXECUTOR_TOKEN_FILE');
-if(new Set([token,executorToken]).size!==2)fatal(Error('MCP and Executor credentials must differ'));
+const token=secret('MCP_TOKEN_FILE'),executorToken=secret('EXECUTOR_TOKEN_FILE'),adminToken=secret('ADMIN_TOKEN_FILE');
+if(new Set([token,executorToken,adminToken]).size!==3)fatal(Error('MCP, Executor and admin credentials must differ'));
 let boss!:PgBoss;
-const queue = 'tasks3'; // persisted identity; do not rename
+const queue = taskQueue;
 try{
   boss=new PgBoss({...databaseConfig(),schedule:true,supervise:true,migrate:true});
   boss.on('error',error=>console.error('pg-boss:',safeError(error)));
   await boss.start();
-  // Refuse to strand remaining legacy work. Do not delete historical Jobs or queues.
-  if((await boss.getSchedules('tasks2')).length)throw new QueueError('Remove legacy schedules before upgrading');
-  const pending=await boss.getDb().executeSql("SELECT 1 FROM pgboss.job WHERE name='tasks2' AND state IN ('created','retry','active') LIMIT 1");
-  if(pending.rows.length)throw new QueueError('Drain legacy Jobs before upgrading');
   await boss.createQueue(queue,{retryLimit:0,heartbeatSeconds:600,expireInSeconds:3600,retentionSeconds:86400,deleteAfterSeconds:604800});
 }catch(error){fatal(error);}
+const schedules=scheduleControl(boss);
+try{await schedules.init();}catch(error){fatal(error);}
 const usage=usageStorage(boss.getDb());
 try{await usage.init();}catch(error){console.error('Usage schema initialization failed:',safeError(error));}
 const opts = {
@@ -57,16 +58,6 @@ function jobData(a:{definition:Payload,input:Payload}){
 }
 const reply = (value:unknown) => ({content:[{type:'text' as const,text:JSON.stringify(value)}]});
 const taskIdShape = z.string().min(1).max(100);
-function publicTask<T extends {key:string}>(schedule:T|null|undefined){
-  if(!schedule)return null;
-  const {key,...data}=schedule;
-  return {task_id:key,...data};
-}
-function publicJob<T extends {id:string}>(job:T|null|undefined){
-  if(!job)return null;
-  const {id,...data}=job;
-  return {job_id:id,...data};
-}
 const applyAttemptCommand = async (fn:(name:string,id:{id:string,retryCount:number},data?:object)=>Promise<CommandResponse>, a:Attempt, data?:object) => {
   const result = await fn(queue, {id:a.id,retryCount:a.retry_count}, ...(data === undefined ? [] : [data]));
   if (result.affected !== 1) throw new QueueError('Attempt not accepted');
@@ -91,30 +82,7 @@ function createServer() {
     });
   tool('get_usage_observations','Read original provider usage observations for research. Use filters and small pages; observations are snapshots, not deltas.',observationReadShape,true,a=>usage.listProviderObservations(a));
   tool('preview_schedule','Preview future occurrences without creating a schedule.',{cron:z.string().min(1),timezone:z.string().default('UTC'),count:z.number().int().min(1).max(20).default(5)},true,async a=>({occurrences:boss.previewSchedule(a.cron,{tz:a.timezone,count:a.count})}));
-  tool('list_jobs','List recent job executions, newest first. Use get_job for full results.',{
-    task_id:z.string().optional(),
-    state:z.enum(['created','retry','active','completed','cancelled','failed']).optional(),
-    created_from:z.string().datetime({offset:true}).optional(),
-    created_to:z.string().datetime({offset:true}).optional(),
-    limit:z.number().int().min(1).max(100).default(20),
-    offset:z.number().int().min(0).max(2147483647).default(0)
-  },true,async a=>{
-    // pg-boss 12.40 findJobs is oldest-first and has no state/time-range filters.
-    // Reuse its pool and pinned schema; filter/order/limit in PostgreSQL.
-    const {rows}=await boss.getDb().executeSql(`
-      SELECT id AS job_id, CASE WHEN jsonb_typeof(data->'task_id')='string' THEN data->>'task_id' END AS task_id,
-        state, retry_count, created_on, started_on, completed_on
-      FROM pgboss.job
-      WHERE name=$1
-        AND ($2::text IS NULL OR data->'task_id'=to_jsonb($2::text))
-        AND ($3::pgboss.job_state IS NULL OR state=$3::pgboss.job_state)
-        AND ($4::timestamptz IS NULL OR created_on >= $4::timestamptz)
-        AND ($5::timestamptz IS NULL OR created_on < $5::timestamptz)
-      ORDER BY created_on DESC,id DESC
-      LIMIT $6 OFFSET $7
-    `,[queue,a.task_id??null,a.state??null,a.created_from??null,a.created_to??null,a.limit+1,a.offset]);
-    return {jobs:rows.slice(0,a.limit),next_offset:rows.length>a.limit?a.offset+a.limit:null};
-  });
+  tool('list_jobs','List recent job executions, newest first. Use get_job for full results.',jobListShape,true,a=>listJobs(boss,a));
   tool('get_job_artifact','Read an agent step artifact or native Codex session history. attempt_index starts at 0; omitted selects the latest recorded attempt. step_index is the zero-based Definition step index. Paginate by line and line_byte_offset.',artifactShape,true,a=>getJobArtifact(a,async id=>!!await boss.getJobById(queue,id)));
   tool('validate_definition','Validate a Task Definition without enqueueing.',{definition:payload},true,a=>{
     try{validateDefinition(a.definition);}catch(e){if(e instanceof DefinitionError)throw new QueueError(e.message);throw e;}
@@ -125,13 +93,14 @@ function createServer() {
     if(!id)throw new QueueError('Job not enqueued');return {job_id:id};
   });
   tool('upsert_task','Create or replace a Task schedule.',{task_id:taskIdShape,cron:z.string().min(1),timezone:z.string().default('UTC'),missed:z.enum(['skip','once']).default('skip'),...definitionShape,...opts},false,async a=>{
-    await boss.schedule(queue,a.cron,{...jobData(a),task_id:a.task_id},{...jobOptions(a),key:a.task_id,tz:a.timezone,missed:a.missed});
-    return {task:publicTask(await boss.getSchedule(queue,a.task_id))};
+    return {task:await schedules.upsertTask(a.task_id,a.cron,{...jobData(a),task_id:a.task_id},{...jobOptions(a),key:a.task_id,tz:a.timezone,missed:a.missed})};
   });
-  tool('delete_task','Delete a Task schedule; generated Jobs are unaffected.',{task_id:taskIdShape},false,async a=>{await boss.unschedule(queue,a.task_id);return {removed:true};});
-  tool('list_tasks','List Task schedules.',{},true,async()=>({tasks:(await boss.getSchedules(queue)).map(publicTask)}));
-  tool('get_task','Read one Task schedule.',{task_id:taskIdShape},true,async a=>({task:publicTask(await boss.getSchedule(queue,a.task_id))}));
-  tool('get_job','Read a Job and result.',{job_id:z.string().uuid()},true,async a=>({job:publicJob(await boss.getJobById(queue,a.job_id))}));
+  tool('delete_task','Delete a Task schedule; generated Jobs are unaffected.',{task_id:taskIdShape},false,async a=>{return schedules.deleteTask(a.task_id);});
+  tool('list_tasks','List Task schedules.',{},true,async()=>({tasks:await schedules.listTasks()}));
+  tool('get_task','Read one Task schedule.',{task_id:taskIdShape},true,async a=>({task:await schedules.getTask(a.task_id)}));
+  tool('set_task_paused','Pause or resume scheduled Job creation. Existing Jobs are unaffected; resume does not catch up the paused period.',{task_id:taskIdShape,paused:z.boolean()},false,async a=>({task:await schedules.setTaskPaused(a.task_id,a.paused)}));
+  tool('run_task','Enqueue a Job from the stored Task even when its schedule is paused.',{task_id:taskIdShape},false,a=>schedules.runTask(a.task_id));
+  tool('get_job','Read a Job and result.',{job_id:z.string().uuid()},true,async a=>({job:await getJob(boss,a.job_id)}));
   return s;
 }
 const app=express();
@@ -149,6 +118,7 @@ const authorize=(credential:string):express.RequestHandler=>(req,res,next)=>{
   if(stopping)return res.status(503).end();
   next();
 };
+app.use('/internal/ui',authorize(adminToken),express.json({limit:'1mb'}),operatorApi(boss,schedules));
 app.use('/mcp',authorize(token));
 app.post('/mcp',express.json({limit:'1mb'}),async(req,res)=>{
   const s=createServer();
