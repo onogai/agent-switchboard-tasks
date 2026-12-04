@@ -1,3 +1,4 @@
+import {scheduleControl} from './schedule-control.js';
 import {usageStorage,executionShape,observationShape,observationReadShape,sessionQueryShape} from './usage-storage.js';
 import express,{type ErrorRequestHandler} from 'express';
 import {requiredEnv,attemptShape as attempt,payload,type Attempt,type Payload} from './contracts.js';
@@ -38,6 +39,8 @@ try{
   });
   await boss.createQueue(multiStepQueue,{retryLimit:0,heartbeatSeconds:600,expireInSeconds:3600,retentionSeconds:86400,deleteAfterSeconds:604800});
 }catch(error){fatal(error);}
+const schedules=scheduleControl(boss);
+try{await schedules.init();}catch(error){fatal(error);}
 const usage=usageStorage(boss.getDb());
 try{await usage.init();}catch(error){console.error('Usage schema initialization failed:',safeError(error));}
 let lastBlock:string|null=null;
@@ -104,15 +107,14 @@ function createServer() {
     return {id};
   });
   tool('upsert_task','Create or replace a scheduled Task that generates Jobs. missed=once coalesces scheduler downtime, not legacy merge_next.',{key,cron:z.string().min(1),timezone:z.string().default('UTC'),missed:z.enum(['skip','once']).default('skip'),data:payload,...opts},false,async a=>{
-    await boss.schedule(queue,a.cron,{...a.data,task_id:a.data.task_id??a.key},{...jobOptions(a),key:a.key,tz:a.timezone,missed:a.missed});
-    return {task:await boss.getSchedule(queue,a.key)};
+    return {task:await schedules.upsert(queue,a.key,a.cron,{...a.data,task_id:a.data.task_id??a.key},{...jobOptions(a),tz:a.timezone,missed:a.missed})};
   });
   tool('delete_task','Delete a scheduled Task; already generated Jobs are unaffected.',{key},false,async a=>{
-    await boss.unschedule(queue,a.key);return {removed:true};
+    return schedules.remove(queue,a.key);
   });
   tool('get_usage_observations','Read original provider usage observations for research. Use filters and small pages; observations are snapshots, not deltas.',observationReadShape,true,a=>usage.observations(a));
-  tool('list_tasks','List scheduled Task definitions.',{},true,async()=>({tasks:await boss.getSchedules(queue)}));
-  tool('get_task','Read one scheduled Task definition.',{key},true,async a=>({task:await boss.getSchedule(queue,a.key)??null}));
+  tool('list_tasks','List scheduled Task definitions.',{},true,async()=>({tasks:await schedules.list(queue)}));
+  tool('get_task','Read one scheduled Task definition.',{key},true,async a=>({task:await schedules.get(queue,a.key)}));
   tool('preview_task','Preview future occurrences without creating a schedule.',{cron:z.string().min(1),timezone:z.string().default('UTC'),count:z.number().int().min(1).max(20).default(5)},true,async a=>({occurrences:boss.previewSchedule(a.cron,{tz:a.timezone,count:a.count})}));
   tool('claim_job','Claim one ready job; retain id and retry_count for all outcome calls.',{},false,claimJob);
   tool('heartbeat_job','Renew heartbeat for exact attempt, not absolute execution timeout.',attempt,false,heartbeatJob);
@@ -153,13 +155,18 @@ function createServer() {
     if(!id)throw new QueueError('Job not enqueued');return {id};
   });
   tool('upsert_multi_step_task','Create or replace a Multi-step schedule.',{key,cron:z.string().min(1),timezone:z.string().default('UTC'),missed:z.enum(['skip','once']).default('skip'),...definitionShape,...multiOpts},false,async a=>{
-    await boss.schedule(multiStepQueue,a.cron,{...multiData(a),task_id:a.key},{...jobOptions(a),key:a.key,tz:a.timezone,missed:a.missed});
-    return {task:await boss.getSchedule(multiStepQueue,a.key)};
+    return {task:await schedules.upsert(multiStepQueue,a.key,a.cron,{...multiData(a),task_id:a.key},{...jobOptions(a),tz:a.timezone,missed:a.missed})};
   });
-  tool('delete_multi_step_task','Delete a Multi-step schedule; generated Jobs are unaffected.',{key},false,async a=>{await boss.unschedule(multiStepQueue,a.key);return {removed:true};});
-  tool('list_multi_step_tasks','List Multi-step schedules.',{},true,async()=>({tasks:await boss.getSchedules(multiStepQueue)}));
-  tool('get_multi_step_task','Read one Multi-step schedule.',{key},true,async a=>({task:await boss.getSchedule(multiStepQueue,a.key)??null}));
+  tool('delete_multi_step_task','Delete a Multi-step schedule; generated Jobs are unaffected.',{key},false,async a=>{return schedules.remove(multiStepQueue,a.key);});
+  tool('list_multi_step_tasks','List Multi-step schedules.',{},true,async()=>({tasks:await schedules.list(multiStepQueue)}));
+  tool('get_multi_step_task','Read one Multi-step schedule.',{key},true,async a=>({task:await schedules.get(multiStepQueue,a.key)}));
   tool('get_multi_step_job','Read a Multi-step Job and result.',{id:z.string().uuid()},true,async a=>({job:await boss.getJobById(multiStepQueue,a.id)??null}));
+  tool('pause_task','Pause a schedule without interrupting existing Jobs.',{key},false,async a=>({task:await schedules.pause(queue,a.key)}));
+  tool('resume_task','Resume a paused schedule without replaying missed occurrences.',{key},false,async a=>({task:await schedules.resume(queue,a.key)}));
+  tool('run_task','Enqueue a manual Job from the stored schedule definition.',{key},false,async a=>schedules.runNow(queue,a.key));
+  tool('pause_multi_step_task','Pause a schedule without interrupting existing Jobs.',{key},false,async a=>({task:await schedules.pause(multiStepQueue,a.key)}));
+  tool('resume_multi_step_task','Resume a paused schedule without replaying missed occurrences.',{key},false,async a=>({task:await schedules.resume(multiStepQueue,a.key)}));
+  tool('run_multi_step_task','Enqueue a manual Job from the stored schedule definition.',{key},false,async a=>schedules.runNow(multiStepQueue,a.key));
   return s;
 }
 const app=express();
