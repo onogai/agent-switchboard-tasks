@@ -237,6 +237,15 @@ dc exec -T tasks node /app/tests/usage-smoke.js
 test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name metadata.json | wc -l)" -eq 13
 test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name final.json | wc -l)" -eq 12
 echo 'PASS automatic Queue startup, persistent pause and active settlement'
+# Do not allow the fixture manual Jobs to reach either worker.
+dc exec -T tasks node queue-control.js disable
+dc exec -T tasks node multi-step-control.js disable
+dc exec -T tasks node /app/tests/operator-smoke.js seed
+dc restart tasks
+wait_queue
+dc exec -T tasks node /app/tests/operator-smoke.js verify
+dc exec -T tasks node queue-control.js enable
+dc exec -T tasks node multi-step-control.js enable
 dc exec -T tasksworker node --check auth.js
 dc exec -T tasksworker sh -ec 'test -w /codex/tmp; ln -s /app/worker.js /codex/tmp/snapshot-helper; test -L /codex/tmp/snapshot-helper'
 test ! -L "$SWITCHBOARD_ADDON_STATE/codexhome/tmp/snapshot-helper"

@@ -42,7 +42,7 @@ export function operatorApi(boss:PgBoss,schedules:ReturnType<typeof scheduleCont
       if(!s.paused)try{next=boss.previewSchedule(s.cron,{tz:s.timezone,count:1})[0]??null;}catch{/* invalid/expired expression */}
       const last=s.lastJobId?await boss.getJobById(s.name,s.lastJobId):null;
       return {queue:s.name,key:s.key,cron:s.cron,timezone:s.timezone,paused:s.paused,pausedAt:s.pausedAt,next,
-        task_id:(s.data as {task_id?:unknown}|undefined)?.task_id??s.key,
+        task_id:typeof (s.data as {task_id?:unknown}|undefined)?.task_id==='string'?(s.data as {task_id:string}).task_id:s.key,
         last:last?{id:last.id,state:last.state,createdOn:last.createdOn,completedOn:last.completedOn}:null};
     }))};
   });

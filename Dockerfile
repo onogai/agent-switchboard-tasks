@@ -21,7 +21,7 @@ CMD ["node","server.js"]
 FROM runtime-base AS test
 COPY --from=build --chmod=0644 /src/examples/chollometro-hot.json ./tests/chollometro-hot.json
 COPY --from=build --chmod=0644 /src/dist/*-smoke.js /src/dist/smoke.js ./
-COPY --from=build --chmod=0644 /src/dist/tests/usage-smoke.js /src/dist/tests/schema-upgrade.js /src/dist/tests/ack-smoke.js /src/dist/tests/external-worker.js /src/dist/tests/mcp-catalog.json /src/dist/tests/multi-step-smoke.js ./tests/
+COPY --from=build --chmod=0644 /src/dist/tests/operator-smoke.js /src/dist/tests/usage-smoke.js /src/dist/tests/schema-upgrade.js /src/dist/tests/ack-smoke.js /src/dist/tests/external-worker.js /src/dist/tests/mcp-catalog.json /src/dist/tests/multi-step-smoke.js ./tests/
 USER root
 RUN chmod 0755 /app/tests
 USER 10001:10001
