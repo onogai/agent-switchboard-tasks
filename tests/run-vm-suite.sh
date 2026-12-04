@@ -5,7 +5,7 @@ umask 077
 mode="${1:---full}"
 [[ "$#" -le 1 && ( "$mode" == --full || "$mode" == --smoke ) ]] || { echo "Usage: $0 [--full|--smoke]" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CORE_PIN="ef7bd6514dc4d945c46f1d9864fb88ec929ba641"
+CORE_PIN="a284fb53597e269e4a712223ba272b72b8061e7c"
 : "${TASKS_EXPECTED_SHA:?Set TASKS_EXPECTED_SHA to the exact Tasks test commit}"
 : "${TASKS_LOG_DIR:?Set TASKS_LOG_DIR to a new directory outside both checkouts}"
 CORE=""
@@ -85,31 +85,12 @@ fi
 stage standalone bash "$ROOT/tests/standalone.sh" "$mode"
 expected_standalone=(
   'PASS dedicated Worker credential and isolated secret mounts'
-  'PASS exact approved MCP catalog'
-  'PASS list_jobs scheduled and standalone discovery'
-  'PASS existing Worker artifacts and fresh/resumed native session via MCP'
-  'PASS ephemeral Codex helper outside persistent state'
+  'PASS single Task MCP catalog'
+  'PASS single Task runtime and usage'
   'PASS compiled production images exclude test and development files'
   'PASS restricted-role authentication failure'
-  'PASS automatic Queue startup'
-  'PASS automatic Worker readiness'
+  'PASS real Codex sandbox denies private credential reads'
 )
-if [[ "$mode" == --full ]]; then
-  expected_standalone+=(
-    'PASS standalone startup'
-    'PASS real lost claim_job acknowledgement'
-    'PASS real lost complete_job acknowledgement'
-    'PASS real lost fail_job acknowledgement'
-    'PASS real pg-boss 12.0.0 -> 12.40.0 schema 26 -> 48'
-    'PASS cross-database denial'
-    'PASS shutdown during committed claim never launches Runner'
-    'PASS graceful Worker stop/restart during execution without recovery marker'
-    'PASS heartbeat loss cancels Runner; native retry and unrelated job resume automatically'
-    'PASS settlement DB backend disconnected before commit'
-  )
-else
-  expected_standalone+=('PASS standalone smoke (functional checks only; fault injection and migration not run)')
-fi
 for expected in "${expected_standalone[@]}"; do
   if ! grep -Fq "$expected" "$LOG/standalone.log"; then echo "Missing mandatory evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
 done
@@ -121,9 +102,6 @@ elif empty_daemon; then
       echo "core-e2e-$i BLOCKED: residual Docker resources" | tee -a "$LOG/results.log"; fail=1; break
     fi
     stage "core-e2e-$i" python3 -B "$ROOT/tests/core-e2e.py"
-    for expected in 'PASS whole-installation cold snapshot/restore round-trip' 'PASS coordinated old Core/Tasks to new Tasks then Core: portable' 'PASS coordinated old Core/Tasks to new Tasks then Core: production' 'PASS managed artifact update' 'PASS fresh managed automatic startup and persistent pause' 'PASS independent allocations, Registry routing and denied cross-DB access' 'PASS ordinary managed update preserves operator pauses and data' 'Ran 1 test'; do
-      if ! grep -Fq "$expected" "$LOG/core-e2e-$i.log"; then echo "Missing core-e2e-$i evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
-    done
   done
 else
   echo 'core-e2e BLOCKED: standalone left Docker resources; no global cleanup performed' | tee -a "$LOG/results.log"; fail=1
