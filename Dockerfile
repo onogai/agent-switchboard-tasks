@@ -11,7 +11,7 @@ FROM node:22.16.0-bookworm-slim AS runtime-base
 WORKDIR /app
 COPY --chmod=0644 package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY --from=build --chmod=0644 /src/dist/server.js /src/dist/job-artifacts.js /src/dist/contracts.js /src/dist/db-config.js /src/dist/runtime-gate.js /src/dist/queue-control.js /src/dist/multi-step-definition.js /src/dist/codex-tool-overrides.js /src/dist/multi-step-control.js ./
+COPY --from=build --chmod=0644 /src/dist/server.js /src/dist/usage-storage.js /src/dist/job-artifacts.js /src/dist/contracts.js /src/dist/db-config.js /src/dist/runtime-gate.js /src/dist/queue-control.js /src/dist/multi-step-definition.js /src/dist/codex-tool-overrides.js /src/dist/multi-step-control.js ./
 RUN chmod 0755 /app
 USER 10001:10001
 EXPOSE 8776

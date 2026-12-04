@@ -1,3 +1,4 @@
+import {usageStorage,executionShape,observationShape,sessionQueryShape} from './usage-storage.js';
 import express,{type ErrorRequestHandler} from 'express';
 import {requiredEnv,attemptShape as attempt,payload,type Attempt,type Payload} from './contracts.js';
 import type {CommandResponse,SendOptions} from 'pg-boss';
@@ -37,6 +38,8 @@ try{
   });
   await boss.createQueue(multiStepQueue,{retryLimit:0,heartbeatSeconds:600,expireInSeconds:3600,retentionSeconds:86400,deleteAfterSeconds:604800});
 }catch(error){fatal(error);}
+const usage=usageStorage(boss.getDb());
+try{await usage.init();}catch(error){fatal(error);}
 let lastBlock:string|null=null;
 const requireClaim=()=>{
   const reason=queueBlock();
@@ -182,7 +185,7 @@ app.post('/mcp',express.json({limit:'1mb'}),async(req,res)=>{
   catch(e){console.error('MCP:',safeError(e));if(!res.headersSent)res.status(500).json({jsonrpc:'2.0',id:null,error:{code:-32603,message:'Internal error'}});}
 });
 app.all('/mcp',(_req,res)=>res.status(405).end());
-// Only these four routes accept the Worker credential; no MCP or admin dispatch.
+// Worker routes use dedicated credentials; no MCP or admin dispatch.
 app.use('/worker',authorize(workerToken));
 const workerRoute=<S extends z.ZodRawShape>(path:string,shape:S,fn:(a:z.infer<z.ZodObject<S>>)=>Promise<unknown>,prefix='/worker/')=>{
   app.post(prefix+path,express.json({limit:'1mb'}),async(req,res)=>{
@@ -201,6 +204,11 @@ workerRoute('claim',{},claimMultiStep,'/multi-step-worker/');
 workerRoute('heartbeat',attempt,a=>settle((name,id)=>boss.touch(name,id),a,undefined,multiStepQueue),'/multi-step-worker/');
 workerRoute('complete',completeShape,a=>settle(boss.complete.bind(boss),a,a.result,multiStepQueue),'/multi-step-worker/');
 workerRoute('fail',failShape,a=>settle(boss.fail.bind(boss),a,{error:a.error},multiStepQueue),'/multi-step-worker/');
+for(const [kind,prefix] of [['legacy','/worker/'],['multistep','/multi-step-worker/']] as const){
+  workerRoute('usage/execution',executionShape,a=>usage.execution(kind,a),prefix);
+  workerRoute('usage/observation',observationShape,a=>usage.observation(kind,a),prefix);
+  workerRoute('usage/sessions',sessionQueryShape,a=>usage.sessions(kind,a),prefix);
+}
 const rejectRequest:ErrorRequestHandler=(_error,_req,res,_next)=>{console.error('Tasks request rejected');if(!res.headersSent)res.status(400).json({error:'Invalid request'});};
 app.use(rejectRequest);
 const http=app.listen(8776,'0.0.0.0',()=>{
