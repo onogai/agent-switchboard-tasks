@@ -78,7 +78,9 @@ async function jobDetail(j){
       }catch(err){log.textContent=err.message;cursor=null;}
       finally{reading=false;more.disabled=!cursor;}
     }
-    controls.append(btn('Read',()=>read(false)),more);body.append(e('h2','Artifacts'),controls,log,e('h2','Full job metadata'),json(job));
+    controls.append(btn('Read',()=>read(false)),more);
+    const raw=e('details');raw.append(e('summary','Raw metadata'),json(job));
+    body.append(e('h2','Artifacts'),controls,log,raw);
   }catch(err){if(stamp===detailEpoch)$('detail-body').replaceChildren(e('p',err.message,'error'));}
 }
 function metricRows(rows,dimension){return rows.filter(r=>r.dimension===dimension);}

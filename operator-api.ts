@@ -2,7 +2,7 @@ import express from 'express';
 import {readFileSync} from 'node:fs';
 import {z} from 'zod';
 import type {PgBoss} from 'pg-boss';
-import {jobListShape,listJobs} from './job-query.js';
+import {jobListShape,listJobs,countJobs,getJob} from './job-query.js';
 import {claimBlockReason} from './claim-gate.js';
 import {scheduleControl,taskQueue} from './schedule-control.js';
 import {QueueError,safeError} from './db-config.js';
@@ -34,46 +34,34 @@ export function operatorApi(boss:PgBoss,schedules:ReturnType<typeof scheduleCont
   router.get('/app.js',(_req,res)=>{res.type('application/javascript').send(readFileSync(new URL('./ui/app.js',import.meta.url),'utf8'));});
   router.get('/style.css',(_req,res)=>{res.type('css').send(readFileSync(new URL('./ui/style.css',import.meta.url),'utf8'));});
   route('get','/api/tasks',{},async()=>{
-    const tasks=await schedules.list();
+    const tasks=await schedules.listTasks();
     return {claim_block_reason:claimBlockReason(),tasks:await Promise.all(tasks.map(async s=>{
       let next:Date|null=null;
       if(!s.paused)try{next=boss.previewSchedule(s.cron,{tz:s.timezone,count:1})[0]??null;}catch{/* invalid/expired expression */}
-      const {jobs}=await listJobs(boss,{task_id:s.key,limit:1,offset:0});
-      return {task_id:s.key,cron:s.cron,timezone:s.timezone,paused:s.paused,pausedAt:s.pausedAt,next,last:jobs[0]??null};
+      const {jobs}=await listJobs(boss,{task_id:s.task_id,limit:1,offset:0});
+      return {task_id:s.task_id,cron:s.cron,timezone:s.timezone,paused:s.paused,pausedAt:s.pausedAt,next,last:jobs[0]??null};
     }))};
   });
-  const taskView=(s:Awaited<ReturnType<typeof schedules.get>>)=>{
-    if(!s)return null;
-    const {key,...data}=s;
-    return {task_id:key,...data};
-  };
-  route('get','/api/task',identity,async a=>({task:taskView(await schedules.get(a.task_id))}));
+  route('get','/api/task',identity,async a=>({task:await schedules.getTask(a.task_id)}));
   route('post','/api/task/action',{...identity,action:z.enum(['pause','resume','run','delete'])},async a=>{
     switch(a.action){
-      case 'pause':return {task:taskView(await schedules.setTaskPaused(a.task_id,true))};
-      case 'resume':return {task:taskView(await schedules.setTaskPaused(a.task_id,false))};
+      case 'pause':return {task:await schedules.setTaskPaused(a.task_id,true)};
+      case 'resume':return {task:await schedules.setTaskPaused(a.task_id,false)};
       case 'run':return schedules.runTask(a.task_id);
-      case 'delete':return schedules.remove(a.task_id);
+      case 'delete':return schedules.deleteTask(a.task_id);
     }
   });
   route('get','/api/jobs',pageShape,async a=>{
-    const params=[taskQueue,a.task_id??null,a.state??null,a.created_from??null,a.created_to??null];
-    const counts=await db.executeSql(`SELECT state,count(*)::int AS count FROM pgboss.job WHERE name=$1
-      AND ($2::text IS NULL OR data->'task_id'=to_jsonb($2::text))
-      AND ($3::pgboss.job_state IS NULL OR state=$3::pgboss.job_state)
-      AND ($4::timestamptz IS NULL OR created_on >= $4) AND ($5::timestamptz IS NULL OR created_on < $5) GROUP BY state`,params);
-    const current=await db.executeSql(`SELECT state,count(*)::int AS count FROM pgboss.job WHERE name=$1
-      AND state IN ('created','retry','active') GROUP BY state`,[taskQueue]);
-    return {...await listJobs(boss,a),counts:counts.rows,current:current.rows,claim_block_reason:claimBlockReason()};
+    const [page,counts,all]=await Promise.all([listJobs(boss,a),countJobs(boss,a),countJobs(boss)]);
+    return {...page,counts,current:all.filter(r=>['created','retry','active'].includes(r.state)),claim_block_reason:claimBlockReason()};
   });
   route('get','/api/job',{job_id:z.string().uuid()},async a=>{
-    const stored=await boss.getJobById(taskQueue,a.job_id);
-    if(!stored)throw new QueueError('Unknown or expired Job');
-    const {id,...data}=stored;
+    const job=await getJob(boss,a.job_id);
+    if(!job)throw new QueueError('Unknown or expired Job');
     let executions:unknown[]|null=null;
     try{executions=(await db.executeSql(`SELECT payload FROM usage_analytics.executions WHERE worker_kind='multistep' AND job_id=$1
       ORDER BY (payload->>'attempt')::int,(payload->>'step_index')::int NULLS FIRST,finished_at LIMIT 501`,[a.job_id])).rows.map(r=>r.payload);}catch{/* telemetry unavailable */}
-    return {job:{job_id:id,...data},executions:executions?.slice(0,500)??null,executions_truncated:!!executions&&executions.length>500};
+    return {job,executions:executions?.slice(0,500)??null,executions_truncated:!!executions&&executions.length>500};
   });
   route('get','/api/artifact',{...artifactShape,
     attempt_index:z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),

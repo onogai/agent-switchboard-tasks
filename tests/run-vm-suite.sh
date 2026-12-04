@@ -87,6 +87,7 @@ expected_standalone=(
   'PASS dedicated Worker credential and isolated secret mounts'
   'PASS single Task MCP catalog'
   'PASS single Task runtime and usage'
+  'PASS persistent pause, manual jobs, latest job, pagination and usage'
   'PASS compiled production images exclude test and development files'
   'PASS restricted-role authentication failure'
   'PASS real Codex sandbox denies private credential reads'
@@ -95,11 +96,11 @@ for expected in "${expected_standalone[@]}"; do
   if ! grep -Fq "$expected" "$LOG/standalone.log"; then echo "Missing mandatory evidence: $expected" | tee -a "$LOG/results.log"; fail=1; fi
 done
 if [[ "$mode" == --smoke ]]; then
-  echo "core-e2e SKIPPED (smoke mode)" | tee -a "$LOG/results.log"
+  echo "operator-manager-e2e SKIPPED (smoke mode)" | tee -a "$LOG/results.log"
 elif empty_daemon; then
-  stage "core-e2e" python3 -B "$ROOT/tests/core-e2e.py"
+  stage "operator-manager-e2e" python3 -B "$ROOT/tests/operator-manager-e2e.py"
 else
-  echo 'core-e2e BLOCKED: standalone left Docker resources; no global cleanup performed' | tee -a "$LOG/results.log"; fail=1
+  echo 'operator-manager-e2e BLOCKED: standalone left Docker resources; no global cleanup performed' | tee -a "$LOG/results.log"; fail=1
 fi
 if ! empty_daemon; then
   echo 'Cleanup incomplete: inspect only recorded test resources; no prune performed' | tee -a "$LOG/results.log"; fail=1
