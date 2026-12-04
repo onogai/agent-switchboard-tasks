@@ -7,7 +7,7 @@ const paths={account:'/usage',threads:'/usage/thread_usage/query_v2',history:'/u
 function seconds(name:string,fallback:number){
   const n=Number(process.env[name]);return Number.isSafeInteger(n)&&n>=1&&n<=2592000?n:fallback;
 }
-export async function collectUsage(home:string,endpoint:Endpoint,signal:AbortSignal,delay=21600,horizon=172800){
+export async function collectProviderUsage(home:string,endpoint:Endpoint,signal:AbortSignal,delay=21600,horizon=172800){
     const auth=await credentials(home);if(!auth)return;
     const scope={worker_id:workerIdentity(),provider:'openai',account_id:auth.account_id};
     async function observe(request:Record<string,unknown>){
@@ -35,7 +35,7 @@ export async function collectUsage(home:string,endpoint:Endpoint,signal:AbortSig
       if(i+20<threads.length)await sleep(1000,undefined,{signal});
     }
   }
-export function startUsageCollector(home:string){
+export function startProviderUsageCollector(home:string){
   const abort=new AbortController(),signal=abort.signal;
   const intervals={account:seconds('USAGE_ACCOUNT_SECONDS',900),threads:seconds('USAGE_THREADS_SECONDS',3600),history:seconds('USAGE_HISTORY_SECONDS',86400)};
   const due={account:0,threads:0,history:0};
@@ -45,7 +45,7 @@ export function startUsageCollector(home:string){
       for(const endpoint of ['account','threads','history'] as const){
         if(signal.aborted)break;
         if(Date.now()<due[endpoint])continue;
-        try{await collectUsage(home,endpoint,signal,delay,horizon);}catch{if(!signal.aborted)console.error('Usage collection unconfirmed:',endpoint);}
+        try{await collectProviderUsage(home,endpoint,signal,delay,horizon);}catch{if(!signal.aborted)console.error('Usage collection unconfirmed:',endpoint);}
         due[endpoint]=Date.now()+intervals[endpoint]*1000;
       }
       try{await sleep(1000,undefined,{signal});}catch{return;}

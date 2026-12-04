@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 
 // Persistent deliberate operator intent only.
 const root='/runtime';
-export const executionGate=root+'/multi-step.paused'; // preserve existing operator intent
+export const claimPauseFile=root+'/multi-step.paused'; // preserve existing operator intent
 
 function exists(path:string){
   try{lstatSync(path);return true;}catch(error){if(errorCode(error)==='ENOENT')return false;throw error;}
@@ -24,11 +24,11 @@ function atomic(path:string,value:string){
     renameSync(tmp,path);syncDir(path);
   }finally{remove(tmp);}
 }
-export function enabled(path:string){return !exists(path);}
-export function enable(path:string){remove(path);}
-export function disable(path:string){atomic(path,'');}
+export function claimsAllowed(path:string){return !exists(path);}
+export function resumeClaims(path:string){remove(path);}
+export function pauseClaims(path:string){atomic(path,'');}
 
-export function executionBlock():string|null{
-  try{return !lstatSync(root).isDirectory()?'Runtime state unavailable':enabled(executionGate)?null:'Operator pause';}
+export function claimBlockReason():string|null{
+  try{return !lstatSync(root).isDirectory()?'Runtime state unavailable':claimsAllowed(claimPauseFile)?null:'Operator pause';}
   catch{return 'Runtime state unavailable';}
 }

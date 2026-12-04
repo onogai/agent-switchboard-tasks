@@ -13,11 +13,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 COPY --chmod=0644 package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm install --global --no-audit --no-fund @openai/codex@0.172.0 && codex --version
-COPY --from=build --chmod=0644 /src/dist/worker.js /src/dist/runner.js /src/dist/usage-client.js /src/dist/usage-collector.js /src/dist/codex-tool-overrides.js /src/dist/contracts.js /src/dist/definition.js /src/dist/execution.js /src/dist/html-conversion.js ./
+COPY --from=build --chmod=0644 /src/dist/executor.js /src/dist/codex-runner.js /src/dist/usage-client.js /src/dist/provider-usage-collector.js /src/dist/codex-tool-overrides.js /src/dist/contracts.js /src/dist/definition.js /src/dist/execution.js /src/dist/html-conversion.js ./
 RUN chmod 0755 /app && install -d -m 0755 /etc/codex
 COPY --chmod=0444 sandbox/multi-step-requirements.toml /etc/codex/requirements.toml
 USER 10001:10001
-CMD ["node","worker.js"]
+CMD ["node","executor.js"]
 
 FROM worker-base AS test
 COPY --from=build --chmod=0555 /src/dist/tests/fake-multi-step-codex.js /app/fake-multi-step-codex

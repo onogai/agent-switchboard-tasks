@@ -11,7 +11,7 @@ import { z } from 'zod';
 import {databaseConfig,safeError,QueueError} from './db-config.js';
 import {artifactShape,getJobArtifact} from './job-artifacts.js';
 import {validateDefinition,DefinitionError} from './definition.js';
-import {executionBlock} from './runtime-gate.js';
+import {claimBlockReason} from './claim-gate.js';
 
 function secret(name:string) {
   const value = readFileSync(requiredEnv(name), 'utf8').trim();
@@ -21,8 +21,8 @@ function secret(name:string) {
 const fatal=(error:unknown):never=>{console.error('Tasks startup/runtime:',safeError(error));process.exit(1);};
 process.on('unhandledRejection',fatal);
 process.on('uncaughtException',fatal);
-const token=secret('MCP_TOKEN_FILE'),workerToken=secret('WORKER_TOKEN_FILE');
-if(new Set([token,workerToken]).size!==2)fatal(Error('MCP and Worker credentials must differ'));
+const token=secret('MCP_TOKEN_FILE'),executorToken=secret('EXECUTOR_TOKEN_FILE');
+if(new Set([token,executorToken]).size!==2)fatal(Error('MCP and Executor credentials must differ'));
 let boss!:PgBoss;
 const queue = 'tasks3'; // persisted identity; do not rename
 try{
@@ -57,18 +57,18 @@ function jobData(a:{definition:Payload,input:Payload}){
 }
 const reply = (value:unknown) => ({content:[{type:'text' as const,text:JSON.stringify(value)}]});
 const key = z.string().min(1).max(100);
-const settle = async (fn:(name:string,id:{id:string,retryCount:number},data?:object)=>Promise<CommandResponse>, a:Attempt, data?:object) => {
+const applyAttemptCommand = async (fn:(name:string,id:{id:string,retryCount:number},data?:object)=>Promise<CommandResponse>, a:Attempt, data?:object) => {
   const result = await fn(queue, {id:a.id,retryCount:a.retry_count}, ...(data === undefined ? [] : [data]));
   if (result.affected !== 1) throw new QueueError('Attempt not accepted');
   return result;
 };
 const completeShape={...attempt,result:payload.default({})};
 const failShape={...attempt,error:z.string().min(1)};
-const heartbeatJob=(a:Attempt)=>settle((name,id)=>boss.touch(name,id),a);
-const completeJob=(a:Attempt & {result:Payload})=>settle(boss.complete.bind(boss),a,a.result);
-const failJob=(a:Attempt & {error:string})=>settle(boss.fail.bind(boss),a,{error:a.error});
+const heartbeatJob=(a:Attempt)=>applyAttemptCommand((name,id)=>boss.touch(name,id),a);
+const completeJob=(a:Attempt & {result:Payload})=>applyAttemptCommand(boss.complete.bind(boss),a,a.result);
+const failJob=(a:Attempt & {error:string})=>applyAttemptCommand(boss.fail.bind(boss),a,{error:a.error});
 const claimJob=async()=>{
-  if(executionBlock())return {job:null};
+  if(claimBlockReason())return {job:null};
   const [j]=await boss.fetch<Payload>(queue,{batchSize:1,includeMetadata:true});
   return {job:j?{id:j.id,retry_count:j.retryCount,data:j.data,priority:j.priority,heartbeat_seconds:j.heartbeatSeconds,started_on:j.startedOn,expire_in_seconds:j.expireInSeconds}:null};
 };
@@ -79,7 +79,7 @@ function createServer() {
       try { return reply(await fn(z.object(inputSchema).parse(a))); }
       catch(e) { return {isError:true,content:[{type:'text' as const,text:safeError(e)}]}; }
     });
-  tool('get_usage_observations','Read original provider usage observations for research. Use filters and small pages; observations are snapshots, not deltas.',observationReadShape,true,a=>usage.observations(a));
+  tool('get_usage_observations','Read original provider usage observations for research. Use filters and small pages; observations are snapshots, not deltas.',observationReadShape,true,a=>usage.listProviderObservations(a));
   tool('preview_task','Preview future occurrences without creating a schedule.',{cron:z.string().min(1),timezone:z.string().default('UTC'),count:z.number().int().min(1).max(20).default(5)},true,async a=>({occurrences:boss.previewSchedule(a.cron,{tz:a.timezone,count:a.count})}));
   tool('list_jobs','List recent job executions, newest first. Use get_job for full results.',{
     task_id:z.string().optional(),
@@ -148,27 +148,27 @@ app.post('/mcp',express.json({limit:'1mb'}),async(req,res)=>{
   catch(e){console.error('MCP:',safeError(e));if(!res.headersSent)res.status(500).json({jsonrpc:'2.0',id:null,error:{code:-32603,message:'Internal error'}});}
 });
 app.all('/mcp',(_req,res)=>res.status(405).end());
-// Worker routes use dedicated credentials; no MCP or admin dispatch.
-app.use('/worker',authorize(workerToken));
-const workerRoute=<S extends z.ZodRawShape>(path:string,shape:S,fn:(a:z.infer<z.ZodObject<S>>)=>Promise<unknown>)=>{
-  app.post('/worker/'+path,express.json({limit:'1mb'}),async(req,res)=>{
+// Executor routes use dedicated credentials; no MCP or admin dispatch.
+app.use('/executor',authorize(executorToken));
+const executorRoute=<S extends z.ZodRawShape>(path:string,shape:S,fn:(a:z.infer<z.ZodObject<S>>)=>Promise<unknown>)=>{
+  app.post('/executor/'+path,express.json({limit:'1mb'}),async(req,res)=>{
     const parsed=z.object(shape).safeParse(req.body);
     if(!parsed.success)return res.status(400).json({error:'Invalid request'});
     try{res.json(await fn(parsed.data));}
     catch(e){res.status(e instanceof QueueError?409:503).json({error:safeError(e)});}
   });
 };
-workerRoute('claim',{},claimJob);
-workerRoute('heartbeat',attempt,heartbeatJob);
-workerRoute('complete',completeShape,completeJob);
-workerRoute('fail',failShape,failJob);
-workerRoute('usage/execution',executionShape,a=>usage.execution(a));
-workerRoute('usage/observation',observationShape,a=>usage.observation(a));
-workerRoute('usage/sessions',sessionQueryShape,a=>usage.sessions(a));
+executorRoute('claim',{},claimJob);
+executorRoute('heartbeat',attempt,heartbeatJob);
+executorRoute('complete',completeShape,completeJob);
+executorRoute('fail',failShape,failJob);
+executorRoute('usage/execution',executionShape,a=>usage.recordAgentExecution(a));
+executorRoute('usage/observation',observationShape,a=>usage.recordProviderObservation(a));
+executorRoute('usage/sessions',sessionQueryShape,a=>usage.listSessionsForUsagePolling(a));
 const rejectRequest:ErrorRequestHandler=(_error,_req,res,_next)=>{console.error('Tasks request rejected');if(!res.headersSent)res.status(400).json({error:'Invalid request'});};
 app.use(rejectRequest);
 const http=app.listen(8776,'0.0.0.0',()=>{
-  console.log('Tasks MCP ready; execution:',executionBlock()||'enabled');
+  console.log('Tasks MCP ready; job claims:',claimBlockReason()||'enabled');
 });
 async function stop(){
   if(stopping)return;

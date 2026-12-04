@@ -1,28 +1,28 @@
-import {startUsageCollector} from './usage-collector.js';
+import {startProviderUsageCollector} from './provider-usage-collector.js';
 import {readFileSync} from 'node:fs';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {requiredEnv,parseResponse,type ClaimedJob,type Payload} from './contracts.js';
-import {executeDefinition,privateMcp} from './execution.js';
+import {requiredEnv,parseQueueResponse,type ClaimedJob,type Payload} from './contracts.js';
+import {executeDefinition,createUnattendedMcpClient} from './execution.js';
 import {DefinitionError,StepError} from './definition.js';
-import {runAgent} from './runner.js';
+import {runAgentStep} from './codex-runner.js';
 
-const token=readFileSync(requiredEnv('WORKER_TOKEN_FILE'),'utf8').trim();
+const token=readFileSync(requiredEnv('EXECUTOR_TOKEN_FILE'),'utf8').trim();
 const coreToken=readFileSync(requiredEnv('CORE_MCP_TOKEN_FILE'),'utf8').trim();
-if(token.length<32||coreToken.length<32)throw Error('Missing or weak Task credential');
-const base=requiredEnv('WORKER_URL');
+if(token.length<32||coreToken.length<32)throw Error('Missing or weak Executor credential');
+const base=requiredEnv('QUEUE_API_URL');
 const core=process.env.CORE_MCP_URL??'http://mcp:8767/mcp';
 const home=requiredEnv('CODEX_HOME'),artifacts=requiredEnv('ARTIFACTS_DIR'),binary=process.env.CODEX_BIN??'codex';
 const timeout=5000;
-type Operation='claim_job'|'heartbeat_job'|'complete_job'|'fail_job';
-async function queue<N extends Operation>(name:N,args:Payload={}){
+type QueueOperation='claim_job'|'heartbeat_job'|'complete_job'|'fail_job';
+async function callQueueApi<N extends QueueOperation>(name:N,args:Payload={}){
   const r=await fetch(base+'/'+name.replace('_job',''),{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(args),signal:AbortSignal.timeout(timeout)});
   if(!r.ok)throw Error('Queue request unconfirmed');
-  return parseResponse(name,await r.text());
+  return parseQueueResponse(name,await r.text());
 }
 let stopping=false,active:AbortController|undefined;
 const stop=()=>{stopping=true;active?.abort();};
 process.on('SIGTERM',stop);process.on('SIGINT',stop);
-async function run(job:ClaimedJob){
+async function executeJobAttempt(job:ClaimedJob){
   const attempt={id:job.id,retry_count:job.retry_count};
   const expires=Date.parse(job.started_on)+job.expire_in_seconds*1000;
   const deadline=expires-timeout;
@@ -35,14 +35,14 @@ async function run(job:ClaimedJob){
   const heartbeat=(async()=>{
     while(!hbStop.signal.aborted){
       try{await sleep(interval,undefined,{signal:hbStop.signal});}catch{return;}
-      try{if((await queue('heartbeat_job',attempt)).affected!==1)throw Error();}
-      catch{lost=true;abort.abort();console.error('Task heartbeat unconfirmed');return;}
+      try{if((await callQueueApi('heartbeat_job',attempt)).affected!==1)throw Error();}
+      catch{lost=true;abort.abort();console.error('Job attempt heartbeat unconfirmed');return;}
     }
   })();
-  const mcp=privateMcp(core,coreToken,abort.signal,deadline);
+  const mcp=createUnattendedMcpClient(core,coreToken,abort.signal,deadline);
   let result:Payload|undefined,error:string|undefined;
   try{
-    result=await executeDefinition(job.data.definition,job.data.input??{},mcp.call,abort.signal,deadline,request=>runAgent(request,{jobId:job.id,taskId:typeof job.data.task_id==='string'?job.data.task_id:null,attempt:job.retry_count,deadline,signal:abort.signal,home,artifacts,binary}),job.id.replaceAll('-',''));
+    result=await executeDefinition(job.data.definition,job.data.input??{},mcp.call,abort.signal,deadline,request=>runAgentStep(request,{jobId:job.id,taskId:typeof job.data.task_id==='string'?job.data.task_id:null,attemptIndex:job.retry_count,deadline,signal:abort.signal,home,artifacts,binary}),job.id.replaceAll('-',''));
   }catch(e){
     error=abort.signal.aborted?'Job aborted or deadline exceeded':e instanceof DefinitionError||e instanceof StepError?e.message:'Execution failed';
   }finally{
@@ -52,19 +52,19 @@ async function run(job:ClaimedJob){
   }
   if(lost||stopping||Date.now()>=expires)return;
   try{
-    const reply=error!==undefined?await queue('fail_job',{...attempt,error}):await queue('complete_job',{...attempt,result});
+    const reply=error!==undefined?await callQueueApi('fail_job',{...attempt,error}):await callQueueApi('complete_job',{...attempt,result});
     if(reply.affected!==1)throw Error();
-    console.log('Task settled',job.id,job.retry_count,error===undefined?'completed':'failed');
-  }catch{console.error('Task settlement unconfirmed');}
+    console.log('Job attempt settled',job.id,job.retry_count,error===undefined?'completed':'failed');
+  }catch{console.error('Job attempt settlement unconfirmed');}
 }
-const stopCollector=startUsageCollector(home);
+const stopCollector=startProviderUsageCollector(home);
 try{
 console.log('Task Executor ready');
 while(!stopping){
   try{
-    const {job}=await queue('claim_job');
-    if(job&&!stopping){await run(job);continue;}
-  }catch{console.error('Task claim or execution unconfirmed');}
+    const {job}=await callQueueApi('claim_job');
+    if(job&&!stopping){await executeJobAttempt(job);continue;}
+  }catch{console.error('Job claim or execution unconfirmed');}
   if(!stopping)await sleep(2000);
 }
 

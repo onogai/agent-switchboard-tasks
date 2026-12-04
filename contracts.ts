@@ -15,12 +15,12 @@ const responses = {
   complete_job:z.object({affected:z.number()}).passthrough(),
   fail_job:z.object({affected:z.number()}).passthrough()
 };
-type ToolName = keyof typeof responses;
-type ToolResponse<N extends ToolName> = z.infer<(typeof responses)[N]>;
-export function parseResponse<N extends ToolName>(name:N,text:string):ToolResponse<N>{
+type QueueOperation = keyof typeof responses;
+type QueueResponse<N extends QueueOperation> = z.infer<(typeof responses)[N]>;
+export function parseQueueResponse<N extends QueueOperation>(name:N,text:string):QueueResponse<N>{
   // Indexed generic schema selection is correlated with N at runtime; TS
   // cannot carry that correlation across the union of Zod parse methods.
-  return responses[name].parse(JSON.parse(text)) as ToolResponse<N>;
+  return responses[name].parse(JSON.parse(text)) as QueueResponse<N>;
 }
 export function requiredEnv(name:string):string{
   const value=process.env[name];

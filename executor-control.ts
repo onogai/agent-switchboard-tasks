@@ -1,6 +1,6 @@
-import {executionGate,executionBlock,enable,disable} from './runtime-gate.js';
+import {claimPauseFile,claimBlockReason,resumeClaims,pauseClaims} from './claim-gate.js';
 const action=process.argv[2];
-if(action==='enable')enable(executionGate);
-else if(action==='disable')disable(executionGate);
-else if(action!=='status'){console.error('Usage: node executor-control.js status|enable|disable');process.exit(2);}
-console.log('Execution:',executionBlock()||'enabled');
+if(action==='resume')resumeClaims(claimPauseFile);
+else if(action==='pause')pauseClaims(claimPauseFile);
+else if(action!=='status'){console.error('Usage: node executor-control.js status|pause|resume');process.exit(2);}
+console.log('Job claims:',claimBlockReason()||'enabled');

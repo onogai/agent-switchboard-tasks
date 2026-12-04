@@ -1,17 +1,17 @@
-import {credentials,reportExecution} from './usage-client.js';
+import {credentials,reportAgentExecution} from './usage-client.js';
 import {spawn} from 'node:child_process';
 import {mkdirSync,writeFileSync,readFileSync,appendFileSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {buildCodexToolOverrides,preflightNativeAppPolicy} from './codex-tool-overrides.js';
 import {errorCode,eventSchema} from './contracts.js';
-import {StepError,outputValidator} from './definition.js';
+import {StepError,compileOutputValidator} from './definition.js';
 import type {AgentRequest,AgentResult} from './execution.js';
 
-type RunOptions={jobId:string;taskId?:string|null;attempt:number;deadline:number;signal:AbortSignal;home:string;artifacts:string;binary:string};
+type RunOptions={jobId:string;taskId?:string|null;attemptIndex:number;deadline:number;signal:AbortSignal;home:string;artifacts:string;binary:string};
 // One invocation, one artifact directory. No sessions are resumed.
-export async function runAgent({index,name,config,input,schema}:AgentRequest,o:RunOptions):Promise<AgentResult>{
-  const dir=join(o.artifacts,o.jobId,String(o.attempt),String(index));
-  mkdirSync(join(o.artifacts,o.jobId,String(o.attempt)),{recursive:true,mode:0o700});
+export async function runAgentStep({index,name,config,input,schema}:AgentRequest,o:RunOptions):Promise<AgentResult>{
+  const dir=join(o.artifacts,o.jobId,String(o.attemptIndex),String(index));
+  mkdirSync(join(o.artifacts,o.jobId,String(o.attemptIndex)),{recursive:true,mode:0o700});
   mkdirSync(dir,{mode:0o700});
   const events=join(dir,'events.jsonl'),stderr=join(dir,'stderr.log'),final=join(dir,'final.json'),schemaFile=join(dir,'schema.json');
   writeFileSync(events,'',{mode:0o600});writeFileSync(stderr,'',{mode:0o600});
@@ -87,7 +87,7 @@ export async function runAgent({index,name,config,input,schema}:AgentRequest,o:R
     try{
       if(statSync(final).size>512*1024)throw Error();
       output=JSON.parse(readFileSync(final,'utf8'));
-      if(!outputValidator({format:'json',document:schema},'agent.output')(output))throw Error();
+      if(!compileOutputValidator({format:'json',document:schema},'agent.output')(output))throw Error();
     }catch{fail('Missing or invalid agent JSON result');}
     success=true;
     return {output,usage};
@@ -95,7 +95,7 @@ export async function runAgent({index,name,config,input,schema}:AgentRequest,o:R
     if(error instanceof StepError)throw error;
     return fail('Agent execution failed');
   }finally{
-    if(launched)reportExecution(o.home,accountId,{execution_id:o.jobId+'/'+o.attempt+'/'+index,job_id:o.jobId,task_id:o.taskId??null,attempt:o.attempt,step_index:index,step_name:name,session_id:sessionId,started_at:new Date(started).toISOString(),finished_at:new Date().toISOString(),model:config.model??null,reasoning_effort:config.reasoning_effort??null,usage,status:success?'succeeded':'failed'});
+    if(launched)reportAgentExecution(o.home,accountId,{execution_id:o.jobId+'/'+o.attemptIndex+'/'+index,job_id:o.jobId,task_id:o.taskId??null,attempt:o.attemptIndex,step_index:index,step_name:name,session_id:sessionId,started_at:new Date(started).toISOString(),finished_at:new Date().toISOString(),model:config.model??null,reasoning_effort:config.reasoning_effort??null,usage,status:success?'succeeded':'failed'});
     writeFileSync(join(dir,'metadata.json'),JSON.stringify({name,status:success?'succeeded':'failed',reason:reason??null,session_id:sessionId,usage,duration_ms:Date.now()-started,exit_code:exitCode},null,2),{mode:0o600});
   }
 }

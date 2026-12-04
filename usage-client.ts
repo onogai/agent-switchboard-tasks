@@ -9,7 +9,7 @@ export async function credentials(home:string){
 }
 export function workerIdentity(){return process.env.USAGE_WORKER_ID||'multistep';}
 export async function usageRequest(path:string,body:unknown,signal?:AbortSignal){
-  const base=process.env.WORKER_URL,file=process.env.WORKER_TOKEN_FILE;
+  const base=process.env.QUEUE_API_URL,file=process.env.EXECUTOR_TOKEN_FILE;
   if(!base||!file)throw Error('Usage backend unavailable');
   const token=(await readFile(file,'utf8')).trim();
   const timeout=AbortSignal.timeout(3000);
@@ -39,8 +39,8 @@ export async function sessionCreatedAt(home:string,id:string):Promise<string|nul
   }
   try{return await visit(join(home,'sessions'),0);}catch{return null;}
 }
-type Execution={execution_id:string;job_id:string;task_id:string|null;attempt:number;step_index:number|null;step_name:string|null;session_id:string|null;started_at:string;finished_at:string;model:string|null;reasoning_effort:string|null;usage:Record<string,unknown>|null;status:'succeeded'|'failed'};
-export function reportExecution(home:string,accountId:string|null,execution:Execution){
+type AgentExecutionRecord={execution_id:string;job_id:string;task_id:string|null;attempt:number;step_index:number|null;step_name:string|null;session_id:string|null;started_at:string;finished_at:string;model:string|null;reasoning_effort:string|null;usage:Record<string,unknown>|null;status:'succeeded'|'failed'};
+export function reportAgentExecution(home:string,accountId:string|null,execution:AgentExecutionRecord){
   // Best effort, never await telemetry in the job settlement path.
   void (async()=>{
     const session_created_at=execution.session_id?await sessionCreatedAt(home,execution.session_id):null;

@@ -13,7 +13,7 @@ services:
       PGUSER: "${SWITCHBOARD_POSTGRES_USER:?}"
       PGPASSWORD_FILE: /run/secrets/pgpassword
       MCP_TOKEN_FILE: /run/secrets/mcptoken
-      WORKER_TOKEN_FILE: /run/secrets/multisteptoken
+      EXECUTOR_TOKEN_FILE: /run/secrets/multisteptoken
     volumes:
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/runtime"
@@ -74,8 +74,8 @@ services:
       HOME: /tmp
       CODEX_HOME: /codex
       ARTIFACTS_DIR: /artifacts
-      WORKER_URL: "http://addon-${SWITCHBOARD_ADDON_INSTANCE}:8776/worker"
-      WORKER_TOKEN_FILE: /run/secrets/multisteptoken
+      QUEUE_API_URL: "http://addon-${SWITCHBOARD_ADDON_INSTANCE}:8776/executor"
+      EXECUTOR_TOKEN_FILE: /run/secrets/multisteptoken
       CORE_MCP_TOKEN_FILE: /run/secrets/coretoken
     volumes:
       - type: bind
