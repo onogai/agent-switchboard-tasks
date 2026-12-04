@@ -39,6 +39,8 @@ export async function sessionCreatedAt(home:string,id:string):Promise<string|nul
   }
   try{return await visit(join(home,'sessions'),0);}catch{return null;}
 }
+// Persisted wire field names are historical: execution_id identifies one agent step;
+// model and reasoning_effort are requested overrides, not confirmed effective settings.
 type AgentExecutionRecord={execution_id:string;job_id:string;task_id:string|null;attempt:number;step_index:number|null;step_name:string|null;session_id:string|null;started_at:string;finished_at:string;model:string|null;reasoning_effort:string|null;usage:Record<string,unknown>|null;status:'succeeded'|'failed'};
 export function reportAgentExecution(home:string,accountId:string|null,execution:AgentExecutionRecord){
   // Best effort, never await telemetry in the job settlement path.

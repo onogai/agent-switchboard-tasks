@@ -25,11 +25,11 @@ test('storage uses worker scope and idempotent inserts',async()=>{
   const scope={worker_id:'worker',provider:'openai' as const,account_id:'account'};
   const now='2026-12-04T00:00:00Z';
   const execution=z.object(executionShape).parse({...scope,execution_id:'job/0',job_id:'12345678-1234-1234-1234-123456789abc',task_id:null,attempt:0,step_index:null,step_name:null,session_id:null,session_created_at:null,started_at:now,finished_at:now,model:null,reasoning_effort:null,usage:{},status:'failed'});
-  await storage.execution(execution);
+  await storage.recordAgentExecution(execution);
   assert.match(calls[0].sql,/ON CONFLICT DO NOTHING/);
   const observation=z.object(observationShape).parse({...scope,observation_id:'12345678-1234-1234-1234-123456789abc',endpoint:'threads',request:{},fetched_at:now,http_status:200,response:{data_status:'unavailable'}});
-  await storage.observation(observation);
+  await storage.recordProviderObservation(observation);
   assert.match(calls[1].sql,/ON CONFLICT DO NOTHING/);
-  await storage.sessions({...scope,delay_seconds:21600,horizon_seconds:604800});
+  await storage.listSessionsForUsagePolling({...scope,delay_seconds:21600,horizon_seconds:604800});
   assert.deepEqual(calls[2].values,['multistep','worker','openai','account',21600,604800]);
 });

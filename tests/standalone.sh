@@ -60,7 +60,7 @@ dc build
 # Git checkout used umask 077. No database or external credentials needed.
 for service in tasks tasksstepworker; do
   image="$COMPOSE_PROJECT_NAME-$service"
-  docker run --rm --user "$HOST_UID:$HOST_GID" --entrypoint node "$image" --check "$([[ "$service" == tasksstepworker ]] && echo /app/worker.js || echo /app/server.js)"
+  docker run --rm --user "$HOST_UID:$HOST_GID" --entrypoint node "$image" --check "$([[ "$service" == tasksstepworker ]] && echo /app/executor.js || echo /app/server.js)"
 done
 echo 'PASS non-root runtime source readability'
 # Inspect the actual default production stages, not merely test images.
@@ -184,18 +184,18 @@ wait_queue
 echo 'PASS queue recovery after startup outage'
 fi
 dc up -d --wait --wait-timeout 180
-dc exec -T tasks node executor-control.js status | grep 'Execution: enabled'
+dc exec -T tasks node executor-control.js status | grep 'Job claims: enabled'
 # Check the two credentials against the real HTTP routes, without printing them.
 dc exec -T tasks node --input-type=module -e '
 import assert from "node:assert/strict"; import {readFileSync} from "node:fs";
-const m=readFileSync(process.env.MCP_TOKEN_FILE,"utf8").trim(), w=readFileSync(process.env.WORKER_TOKEN_FILE,"utf8").trim();
+const m=readFileSync(process.env.MCP_TOKEN_FILE,"utf8").trim(), w=readFileSync(process.env.EXECUTOR_TOKEN_FILE,"utf8").trim();
 assert.notEqual(m,w);
 const post=async(path,token,data={})=>fetch("http://127.0.0.1:8776"+path,{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(data)});
 assert.equal((await post("/mcp",w)).status,401);
-for(const op of ["claim","heartbeat","complete","fail"])assert.equal((await post("/worker/"+op,m)).status,401);
-for(const op of ["create_job","upsert_task","list_tasks","get_job","list_jobs","get_job_artifact"])assert.equal((await post("/worker/"+op,w)).status,404);
-assert.equal((await post("/worker/claim",w)).status,200);
-assert.equal((await post("/worker/heartbeat",w,{})).status,400);
+for(const op of ["claim","heartbeat","complete","fail"])assert.equal((await post("/executor/"+op,m)).status,401);
+for(const op of ["create_job","upsert_task","list_tasks","get_job","list_jobs","get_job_artifact"])assert.equal((await post("/executor/"+op,w)).status,404);
+assert.equal((await post("/executor/claim",w)).status,200);
+assert.equal((await post("/executor/heartbeat",w,{})).status,400);
 '
 dc exec -T tasksstepworker sh -ec 'test ! -e /run/secrets/pgpassword; test ! -e /run/secrets/mcptoken; test ! -e /run/secrets/workertoken; test -r /run/secrets/multisteptoken; test -r /run/secrets/coretoken; test -d /codex; test -d /artifacts'
 dc exec -T tasks sh -ec 'test ! -e /codex; test -d /codex-sessions; test -d /codex-archived-sessions; test -d /artifacts; ! touch /artifacts/read-only-probe 2>/dev/null; ! touch /codex-sessions/read-only-probe 2>/dev/null'
