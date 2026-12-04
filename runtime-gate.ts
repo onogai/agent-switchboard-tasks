@@ -5,9 +5,7 @@ import {randomUUID} from 'node:crypto';
 
 // Persistent deliberate operator intent only.
 const root='/runtime';
-export const queueGate=root+'/queue.paused';
-export const executorGate=root+'/worker.paused';
-export const claimBlockedPrefix='Queue claims blocked: ';
+export const executionGate=root+'/multi-step.paused'; // preserve existing operator intent
 
 function exists(path:string){
   try{lstatSync(path);return true;}catch(error){if(errorCode(error)==='ENOENT')return false;throw error;}
@@ -30,19 +28,7 @@ export function enabled(path:string){return !exists(path);}
 export function enable(path:string){remove(path);}
 export function disable(path:string){atomic(path,'');}
 
-export function queueBlock():string|null{
-  try{
-    if(!lstatSync(root).isDirectory())return 'Runtime state directory unavailable';
-    return !enabled(queueGate)?'Operator pause':null;
-  }catch{return 'Runtime state unavailable';}
-}
-export function workerBlock():string|null{
-  try{return queueBlock()||(!enabled(executorGate)?'Operator pause':null);}
-  catch{return 'Runtime state unavailable';}
-}
-
-export const multiStepGate=root+'/multi-step.paused';
-export function multiStepBlock():string|null{
-  try{return !lstatSync(root).isDirectory()?'Runtime state unavailable':enabled(multiStepGate)?null:'Operator pause';}
+export function executionBlock():string|null{
+  try{return !lstatSync(root).isDirectory()?'Runtime state unavailable':enabled(executionGate)?null:'Operator pause';}
   catch{return 'Runtime state unavailable';}
 }

@@ -1,6 +1,6 @@
 import {open,readdir,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-export type WorkerKind='legacy'|'multistep';
+export type WorkerKind='multistep'; // persisted telemetry identity
 export async function credentials(home:string){
   try{
     const {tokens}=JSON.parse(await readFile(join(home,'auth.json'),'utf8'));
@@ -10,7 +10,7 @@ export async function credentials(home:string){
 }
 export function workerIdentity(kind:WorkerKind){return process.env.USAGE_WORKER_ID||kind;}
 export async function usageRequest(kind:WorkerKind,path:string,body:unknown,signal?:AbortSignal){
-  const prefix=kind==='legacy'?'WORKER':'MULTI_STEP_WORKER';
+  const prefix='MULTI_STEP_WORKER';
   const base=process.env[prefix+'_URL'],file=process.env[prefix+'_TOKEN_FILE'];
   if(!base||!file)throw Error('Usage backend unavailable');
   const token=(await readFile(file,'utf8')).trim();

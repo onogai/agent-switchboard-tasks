@@ -2,11 +2,8 @@ services:
   tasks:
     build:
       target: test
-  tasksworker:
-    build:
-      target: test
   tasksstepworker:
     build:
-      target: multi-step-test
+      target: test
     environment:
       CORE_MCP_URL: "http://addon-${SWITCHBOARD_ADDON_INSTANCE}:8769/mcp"
