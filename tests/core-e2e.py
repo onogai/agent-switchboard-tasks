@@ -83,7 +83,30 @@ class TasksE2E(harness.RealPostgresRegistryTests):
         else:
             self.fail("Updated MCP catalog did not appear")
         read = records["get_task"]
-        self.assertTrue(self.approve(target, read["id"]))
+        self.assertIn("task_id", read["observed"]["inputSchema"]["properties"])
+        self.assertNotIn("key", read["observed"]["inputSchema"]["properties"])
+        # get_task existed before the upgrade but its input contract changed.
+        # Adopt the discovered contract explicitly, using the same preview /
+        # confirmation operation as Manager; a plain approval is insufficient.
+        approval = self.registry(target, """
+import json, sys
+from gateway.registry import Registry
+r = Registry()
+ids = [sys.argv[1]]
+options = dict(adopt_observed=True, actor="test:tasks-upgrade")
+preview = r.bulk_tools(ids, "approve_assign", ["interactive"], **options)
+if preview["blocked"]:
+    print("RESULT=" + json.dumps({"applied": False, "blocked": preview["blocked"]}))
+else:
+    result = r.bulk_tools(ids, "approve_assign", ["interactive"],
+                          confirm=True, expected_snapshot=preview["snapshot"], **options)
+    print("RESULT=" + json.dumps({"applied": result["applied"], "blocked": result["blocked"]}))
+""", read["id"])
+        self.assertTrue(approval["applied"], approval["blocked"])
+        reviewed = next(t for t in self.tools(target, name) if t["id"] == read["id"])
+        self.assertEqual(reviewed["status"], "active")
+        self.assertEqual(reviewed["input_schema"], read["observed"]["inputSchema"])
+        self.assertIn("interactive", reviewed["grants"])
         result = self.invoke(target, read["id"], "interactive", {"task_id":"preserved"})
         task = json.loads(result["text"][0])["task"]
         self.assertEqual(task["data"]["definition"], definition)
