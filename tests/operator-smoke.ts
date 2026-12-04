@@ -15,7 +15,7 @@ async function api(path:string,body?:object){
 }
 const c=new Client({name:'operator-smoke',version:'1'});
 await c.connect(new StreamableHTTPClientTransport(new URL(root+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+mcp}}}));
-async function call(name:string,args:object={}){
+async function call(name:string,args:Record<string,unknown>={}){
   const r=await c.callTool({name,arguments:args});assert(!r.isError,JSON.stringify(r.content));
   return JSON.parse((r.content as {type:string;text:string}[])[0].text);
 }
