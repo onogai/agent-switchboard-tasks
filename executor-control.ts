@@ -1,10 +1,6 @@
-import {executorGate,enabled,enable,disable,workerBlock} from './runtime-gate.js';
-const [action,...rest]=process.argv.slice(2);
-if(rest.length||!['enable','disable','status'].includes(action)){
-  console.error('Usage: node executor-control.js enable|disable|status');process.exit(2);
-}
-if(action==='enable')enable(executorGate);
-if(action==='disable')disable(executorGate);
-const block=workerBlock();
-console.log('Local executor:',block?'disabled':'enabled');
-if(block)console.log('Reason:',block,'; operator intent:',enabled(executorGate)?'enabled':'paused');
+import {claimPauseFile,claimBlockReason,resumeClaims,pauseClaims} from './claim-gate.js';
+const action=process.argv[2];
+if(action==='resume')resumeClaims(claimPauseFile);
+else if(action==='pause')pauseClaims(claimPauseFile);
+else if(action!=='status'){console.error('Usage: node executor-control.js status|pause|resume');process.exit(2);}
+console.log('Job claims:',claimBlockReason()||'enabled');

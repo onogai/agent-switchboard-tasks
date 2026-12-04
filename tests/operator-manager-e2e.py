@@ -17,7 +17,7 @@ from urllib.request import build_opener, HTTPCookieProcessor, Request
 from urllib.error import HTTPError
 
 PIN = "a284fb53597e269e4a712223ba272b72b8061e7c"
-BASE_TASKS = "92765bdd84388babecff4ff79ffc72c2fb570a75"
+BASE_TASKS = "5462ed3d826cede9a4275a44bcde1aec5c70e701"
 ROOT = Path(__file__).resolve().parents[1]
 CORE = Path(os.environ["TASKS_CORE_CHECKOUT"]).resolve()
 if os.environ.get("TASKS_DISPOSABLE_DOCKER") != "1" or os.getuid() == 0:
@@ -48,7 +48,7 @@ class ManagerTasksTest(harness.RealPostgresRegistryTests):
         self.cli("addon", harness.FIXTURE_URL, "--target", target, "--name", name)
         record = next(t for t in self.tools(target, name) if t["upstream_name"] == "upsert_task")
         self.assertTrue(self.approve(target, record["id"]))
-        self.invoke(target, record["id"], "interactive", {"key":"operator-fixture","cron":"0 0 1 1 *","data":{"marker":"preserved"}})
+        self.invoke(target, record["id"], "interactive", {"task_id":"operator-fixture","cron":"0 0 1 1 *","definition":{"document":{"dsl":"1.0.3","namespace":"switchboard","name":"fixture","version":"1.0.0"},"do":[{"fixture":{"set":{"preserved":True}}}]},"input":{"marker":"preserved"}})
         self.revision("HEAD")
         self.cli("addon", "update", name, "--dry-run")
         root = self.checkout / "addons" / name
@@ -88,18 +88,18 @@ class ManagerTasksTest(harness.RealPostgresRegistryTests):
             self.fail("Manager did not become available")
         prefix="/admin/addon-ui/"+name+"/"
         request(prefix,status=401)
-        request(prefix+"api/task/action",{"queue":"tasks2","key":"operator-fixture","action":"pause"},status=401)
+        request(prefix+"api/task/action",{"task_id":"operator-fixture","action":"pause"},status=401)
         csrf=json.loads(request("/admin/api/login",{"pin":"123456"},csrf))["csrf_token"]
         panels=json.loads(request("/admin/api/addon-ui"))["panels"]
         self.assertIn({"instance":name,"title":"Tasks"},panels)
         self.assertIn("Schedules, execution history",request(prefix))
         self.assertIn("use strict",request(prefix+"app.js"))
         self.assertIn("color-scheme",request(prefix+"style.css"))
-        task_path=prefix+"api/task?queue=tasks2&key=operator-fixture"
+        task_path=prefix+"api/task?task_id=operator-fixture"
         task=json.loads(request(task_path))["task"]
         self.assertFalse(task["paused"])
-        self.assertEqual(task["data"]["marker"],"preserved")
-        action={"queue":"tasks2","key":"operator-fixture","action":"pause"}
+        self.assertEqual(task["data"]["input"]["marker"],"preserved")
+        action={"task_id":"operator-fixture","action":"pause"}
         request(prefix+"api/task/action",action,status=400)
         self.assertFalse(json.loads(request(task_path))["task"]["paused"])
         self.assertTrue(json.loads(request(prefix+"api/task/action",action,csrf))["task"]["paused"])

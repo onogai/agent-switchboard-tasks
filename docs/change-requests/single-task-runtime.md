@@ -1,0 +1,3 @@
+# Single Task runtime
+
+Remove the retired tasks2 execution path after production migration. Keep the existing tasks3 definition engine, queue, worker credentials, Codex home, artifact directories, pause marker and usage identity. Do not rename or purge persisted data. Public MCP names use Task/Job without multi_step; claim and settlement remain dedicated worker HTTP operations. No compatibility execution path. Preserve validation, retry fencing, deterministic bindings, agent policy, usage telemetry and sandbox. One representative upgrade test plus existing relevant tests; no new recovery matrix. Separate from Manager UI PR #17. Existing managed installations need a one-time service contraction because Core validates immutable service ownership.

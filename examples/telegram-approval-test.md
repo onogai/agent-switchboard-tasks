@@ -37,11 +37,11 @@ Require `status: accepted`. Save its `delivery_id`, `binding_id` and first `mess
 
 ## 2. Install the temporary callback handler
 
-Use `tasks_upsert_multi_step_task` with this payload. Replace all placeholder destination/context occurrences, `request_id.const`, `binding_id.const`, integer `message_id.const`, and the result idempotency key with the values for the same accepted request. Use a unique schedule key. Validate the resulting definition with `tasks_validate_definition` before installing. The example IDs below are synthetic and must not be used as live identifiers.
+Use `tasks_upsert_task` with this payload. Replace all placeholder destination/context occurrences, `request_id.const`, `binding_id.const`, integer `message_id.const`, and the result idempotency key with the values for the same accepted request. Use a unique task_id. Validate the resulting definition with `tasks_validate_definition` before installing. The example IDs below are synthetic and must not be used as live identifiers.
 
 ```json
 {
-  "key": "telegram-approval-example-001",
+  "task_id": "telegram-approval-example-001",
   "cron": "* * * * *",
   "timezone": "Europe/Madrid",
   "definition": {
@@ -251,4 +251,4 @@ Use `tasks_upsert_multi_step_task` with this payload. Replace all placeholder de
 
 Create a fresh request and matching handler for the second branch (e.g. context `approval-example-002` and unique prompt/result/schedule keys). A request uses `policy: once`: clicking a second button on the same request is not a second decision. For an empty inbox expect `count: 0`, `choice: null`, no message IDs and no ACK. A separate echo consumer must filter `event_type: text`; this handler filters destination, `approval.test` and context.
 
-Inspect the job output with `tasks_get_multi_step_job`. Once the result is verified, delete the temporary schedule with `tasks_delete_multi_step_task`; generated jobs are unaffected. The button expiry is 30 minutes and does not remove previously accepted pending callbacks. This example does not implement a general pending-action registry or transactional exactly-once business execution. For actual actions, correlate against persisted business state and ensure appropriate idempotency.
+Inspect the job output with `tasks_get_job`. Once the result is verified, delete the temporary schedule with `tasks_delete_task`; generated jobs are unaffected. The button expiry is 30 minutes and does not remove previously accepted pending callbacks. This example does not implement a general pending-action registry or transactional exactly-once business execution. For actual actions, correlate against persisted business state and ensure appropriate idempotency.

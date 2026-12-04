@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {validateDefinition} from '../multi-step-definition.js';
-import {executeDefinition} from '../multi-step-execution.js';
+import {validateDefinition} from '../definition.js';
+import {executeDefinition} from '../execution.js';
 
 const request=JSON.parse(readFileSync(new URL('../../examples/markets-europe-test.json',import.meta.url),'utf8'));
 const report='<b>Global Markets</b>\n\nS&amp;P 500 <a href="https://example.com">source</a>';

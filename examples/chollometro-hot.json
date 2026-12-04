@@ -1,5 +1,5 @@
 {
-  "key": "chollometro-hot",
+  "task_id": "chollometro-hot",
   "cron": "18 * * * *",
   "timezone": "Europe/Madrid",
   "missed": "skip",
@@ -120,8 +120,7 @@
             "enabled_tools": [
               "rss_read_articles",
               "chollometro_get_deal"
-            ],
-            "session_mode": "fresh"
+            ]
           },
           "output": {
             "schema": {

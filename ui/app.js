@@ -5,11 +5,10 @@ const btn=(label,fn,cls)=>{const n=e('button',label,cls);n.type='button';n.oncli
 const fmt=v=>v===null||v===undefined?'—':new Intl.NumberFormat().format(Number(v));
 const date=v=>v?new Date(v).toLocaleString():'—';
 const duration=(start,end)=>start&&end?Math.max(0,Math.round((Date.parse(end)-Date.parse(start))/1000))+'s':'—';
-const kind=q=>q==='tasks3'?'Multi-step':'Standard';
 const json=v=>e('pre',JSON.stringify(v,null,2));
 const timezone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
 const query=p=>new URLSearchParams(Object.entries(p).filter(([,v])=>v!==''&&v!==undefined&&v!==null));
-let tab='tasks',epoch=0,detailEpoch=0,offset=0,taskFilter='',queueFilter='',stateFilter='',period='24',days='7',busy=false;
+let tab='tasks',epoch=0,detailEpoch=0,offset=0,taskFilter='',stateFilter='',period='24',days='7',busy=false;
 const notice=(s,error=false)=>{$('notice').textContent=s;$('notice').className=error?'error':'';};
 async function request(path,body){
   const opts={credentials:'same-origin',cache:'no-store'};
@@ -42,38 +41,38 @@ $('close').onclick=()=>$('detail').close();
 $('detail').addEventListener('close',()=>detailEpoch++);
 function detail(title){const stamp=++detailEpoch;$('detail-title').textContent=title;$('detail-body').replaceChildren(e('p','Loading…'));if(!$('detail').open)$('detail').showModal();return stamp;}
 async function taskDetail(t){
-  const stamp=detail(t.key);
-  try{const r=await request('task?'+query({queue:t.queue,key:t.key}));if(stamp!==detailEpoch)return;
-    $('detail-body').replaceChildren(e('h2','Stored definition'),json(r.task),btn('View jobs',()=>{$('detail').close();taskFilter=String(t.task_id);queueFilter=t.queue;stateFilter='';period='';setTab('jobs');}));
+  const stamp=detail(t.task_id);
+  try{const r=await request('task?'+query({task_id:t.task_id}));if(stamp!==detailEpoch)return;
+    $('detail-body').replaceChildren(e('h2','Stored definition'),json(r.task),btn('View jobs',()=>{$('detail').close();taskFilter=String(t.task_id);stateFilter='';period='';setTab('jobs');}));
   }catch(err){if(stamp===detailEpoch)$('detail-body').replaceChildren(e('p',err.message,'error'));}
 }
 async function action(t,action){
   if(busy)return;
-  if(action==='delete'&&!confirm('Delete schedule '+t.key+'? Existing Jobs are unaffected.'))return;
-  if(action==='run'&&!confirm('Enqueue a new Job for '+t.key+'?'))return;
+  if(action==='delete'&&!confirm('Delete schedule '+t.task_id+'? Existing Jobs are unaffected.'))return;
+  if(action==='run'&&!confirm('Enqueue a new Job for '+t.task_id+'?'))return;
   busy=true;notice('Updating…');
   for(const b of $('content').querySelectorAll('button'))b.disabled=true;
-  try{const r=await request('task/action',{queue:t.queue,key:t.key,action});notice(r.id?'Job queued: '+r.id:'Schedule updated');}
+  try{const r=await request('task/action',{queue:t.queue,key:t.task_id,action});notice(r.job_id?'Job queued: '+r.job_id:'Schedule updated');}
   catch(err){notice(err.message,true);}
   finally{busy=false;await load(true);}
 }
 async function jobDetail(j){
-  const stamp=detail(j.task_id||j.id);
-  try{const r=await request('job?'+query({queue:j.queue,id:j.id}));if(stamp!==detailEpoch)return;
+  const stamp=detail(j.task_id||j.job_id);
+  try{const r=await request('job?'+query({job_id:j.job_id}));if(stamp!==detailEpoch)return;
     const body=$('detail-body'),job=r.job,executions=r.executions;
-    body.replaceChildren(e('p',j.id+' · '+kind(j.queue)+' · '+job.state),e('h2','Result'),json(job.output??null),e('h2','Execution telemetry'));
-    if(executions===null)body.append(e('p','Telemetry unavailable'));else if(!executions.length)body.append(e('p','No recorded agent executions'));else body.append(table(['Attempt','Step','Status','Duration','Input','Cached input','Output','Model'],executions.map(x=>[x.attempt,x.step_name??'—',x.status,duration(x.started_at,x.finished_at),fmt(x.usage?.input_tokens),fmt(x.usage?.cached_input_tokens),fmt(x.usage?.output_tokens),x.model??'Unknown'])));
+    body.replaceChildren(e('p',j.job_id+' · '+job.state),e('h2','Result'),json(job.output??null),e('h2','Execution telemetry'));
+    if(executions===null)body.append(e('p','Telemetry unavailable'));else if(!executions.length)body.append(e('p','No recorded agent executions'));else body.append(table(['Attempt','Step','Status','Duration','Input','Cached input','Output','Requested model'],executions.map(x=>[x.attempt,x.step_name??'—',x.status,duration(x.started_at,x.finished_at),fmt(x.usage?.input_tokens),fmt(x.usage?.cached_input_tokens),fmt(x.usage?.output_tokens),x.model??'Unknown'])));
     if(r.executions_truncated)body.append(e('p','Execution list truncated.'));
     const controls=e('div',null,'actions'),a=e('input'),s=e('input'),type=e('select'),log=e('pre','Select an artifact.');a.type='number';a.min='0';a.value=String(job.retryCount??j.retry_count??0);
     s.type='number';s.min='0';s.value=String(executions?.find(x=>x.step_index!=null)?.step_index??0);
     for(const n of ['final','metadata','events','stderr','session']){const o=e('option',n);o.value=n;type.append(o);}
     const label=(title,node)=>{const l=e('label',title);l.append(node);return l;};
-    controls.append(label('Attempt',a));if(j.queue==='tasks3')controls.append(label('Step index (0-based)',s));controls.append(label('Artifact',type));
+    controls.append(label('Attempt index (0-based)',a));controls.append(label('Step index (0-based)',s));controls.append(label('Artifact',type));
     let cursor=null,lastParams=null,reading=false;const more=btn('Next page',()=>read(true));more.disabled=true;
     async function read(next){
       if(reading||stamp!==detailEpoch)return;
       reading=true;more.disabled=true;
-      try{const params=next?lastParams:{queue:j.queue,job_id:j.id,attempt:a.value,step:j.queue==='tasks3'?s.value:undefined,artifact:type.value};
+      try{const params=next?lastParams:{job_id:j.job_id,attempt_index:a.value,step_index:s.value,artifact:type.value};
         const data=await request('artifact?'+query({...params,...(next?cursor:{})}));if(stamp!==detailEpoch)return;
         log.textContent=data.text||'(empty artifact)';lastParams=params;cursor=data.next_offset===null?null:{offset:data.next_offset,line_byte_offset:data.next_line_byte_offset};
       }catch(err){log.textContent=err.message;cursor=null;}
@@ -83,36 +82,36 @@ async function jobDetail(j){
   }catch(err){if(stamp===detailEpoch)$('detail-body').replaceChildren(e('p',err.message,'error'));}
 }
 function metricRows(rows,dimension){return rows.filter(r=>r.dimension===dimension);}
-async function load(keepNotice=false){
+async function load(keepNotice=false,quiet=false){
   if(busy)return;
   const stamp=++epoch,current=tab,content=$('content'),filters=$('filters');
   if(!keepNotice)notice('');
-  filters.replaceChildren();
+  if(!quiet){filters.replaceChildren();
   if(current==='jobs'){
-    filters.append(filterInput(),select('Type',[['','All'],['tasks2','Standard'],['tasks3','Multi-step']],queueFilter,v=>{queueFilter=v;offset=0;load();}),select('State',[['','All'],...['created','retry','active','completed','cancelled','failed'].map(x=>[x,x])],stateFilter,v=>{stateFilter=v;offset=0;load();}),select('Window',[['24','24 hours'],['168','7 days'],['720','30 days'],['','All retained']],period,v=>{period=v;offset=0;load();}));
+    filters.append(filterInput(),select('State',[['','All'],...['created','retry','active','completed','cancelled','failed'].map(x=>[x,x])],stateFilter,v=>{stateFilter=v;offset=0;load();}),select('Window',[['24','24 hours'],['168','7 days'],['720','30 days'],['','All retained']],period,v=>{period=v;offset=0;load();}));
   }else if(current==='usage')filters.append(select('Window',[['1','24 hours'],['7','7 days'],['30','30 days'],['90','90 days']],days,v=>{days=v;load();}));
-  content.replaceChildren(e('p','Loading…'));
+  content.replaceChildren(e('p','Loading…'));}
   try{
     if(current==='tasks'){
       const data=await request('tasks');if(stamp!==epoch)return;
-      content.replaceChildren(table(['Schedule','Type','Cron / timezone','Status','Next expected','Last scheduled job','Actions'],data.tasks.map(t=>{
+      content.replaceChildren(e('p','Executor claims: '+(data.claim_block_reason??'enabled')+' · Schedule pause does not stop existing Jobs.'),table(['Task','Cron / timezone','Schedule status','Next expected','Last job','Actions'],data.tasks.map(t=>{
         const actions=e('div',null,'actions');actions.append(btn(t.paused?'Resume':'Pause',()=>action(t,t.paused?'resume':'pause')),btn('Run now',()=>action(t,'run'),'primary'),btn('Delete',()=>action(t,'delete'),'danger'));
-        const last=t.last?btn(t.last.state+' · '+date(t.last.createdOn),()=>jobDetail({...t.last,queue:t.queue,task_id:t.task_id}),'link'):'—';
-        return [btn(t.key,()=>taskDetail(t),'link'),kind(t.queue),t.cron+' · '+t.timezone,e('span',t.paused?'Paused':'Enabled',t.paused?'muted':'ok'),date(t.next),last,actions];
+        const last=t.last?btn(t.last.state+' · '+date(t.last.created_on),()=>jobDetail({...t.last,task_id:t.task_id}),'link'):'—';
+        return [btn(t.task_id,()=>taskDetail(t),'link'),t.cron+' · '+t.timezone,e('span',t.paused?'Paused':'Enabled',t.paused?'muted':'ok'),date(t.next),last,actions];
       })));
     }else if(current==='jobs'){
       const from=period?new Date(Date.now()-Number(period)*3600000).toISOString():undefined;
-      const data=await request('jobs?'+query({queue:queueFilter,task_id:taskFilter,state:stateFilter,from,offset,limit:50}));if(stamp!==epoch)return;
+      const data=await request('jobs?'+query({task_id:taskFilter,state:stateFilter,created_from:from,offset,limit:50}));if(stamp!==epoch)return;
       const counts=Object.fromEntries(data.counts.map(x=>[x.state,x.count])),now=Object.fromEntries(data.current.map(x=>[x.state,x.count]));
-      content.replaceChildren(e('h2','Current queue · all tasks'),stats([['Queued',(now.created??0)+(now.retry??0)],['Active',now.active??0]]),e('h2','Matching retained jobs'),stats([['Completed',counts.completed??0],['Failed',counts.failed??0],['Cancelled',counts.cancelled??0]]),table(['Task / Job','Type','State','Created','Duration','Retries'],data.jobs.map(j=>[btn(j.task_id??j.id,()=>jobDetail(j),'link'),kind(j.queue),e('span',j.state,j.state==='failed'?'error':j.state==='completed'?'ok':''),date(j.created_on),duration(j.started_on,j.completed_on),j.retry_count])));
+      content.replaceChildren(e('p','Executor claims: '+(data.claim_block_reason??'enabled')),e('h2','Current queue · all tasks'),stats([['Queued',(now.created??0)+(now.retry??0)],['Active',now.active??0]]),e('h2','Matching retained jobs'),stats([['Completed',counts.completed??0],['Failed',counts.failed??0],['Cancelled',counts.cancelled??0]]),table(['Task / Job','State','Created','Duration','Retries'],data.jobs.map(j=>[btn(j.task_id??j.job_id,()=>jobDetail(j),'link'),e('span',j.state,j.state==='failed'?'error':j.state==='completed'?'ok':''),date(j.created_on),duration(j.started_on,j.completed_on),j.retry_count])));
       const pager=e('div',null,'actions'),prev=btn('Previous',()=>{offset=Math.max(0,offset-50);load();}),next=btn('Next',()=>{offset=data.next_offset;load();});prev.disabled=offset===0;next.disabled=data.next_offset===null;pager.append(prev,e('span','Offset '+offset),next);content.append(pager);
     }else{
       const data=await request('usage?'+query({days,timezone}));if(stamp!==epoch)return;
       const total=metricRows(data.groups,'total')[0]??{};
       const tokenCell=(r,key,samples)=>fmt(r[key])+(r[samples]!==r.executions?' ('+fmt(r[samples])+'/'+fmt(r.executions)+')':'');
       const values=r=>[fmt(r.jobs),fmt(r.executions),tokenCell(r,'input_tokens','input_samples'),tokenCell(r,'cached_input_tokens','cached_samples'),tokenCell(r,'output_tokens','output_samples'),fmt(r.avg_seconds)];
-      content.replaceChildren(e('p','Recorded agent executions since '+date(data.from)+' · '+data.timezone+'. Best-effort telemetry; not account quota or billing. Cached input is included in input. Partial coverage is shown as samples / executions.'),stats([['Jobs with telemetry',fmt(total.jobs)],['Agent executions',fmt(total.executions)],['Input tokens',fmt(total.input_tokens)],['Cached input',fmt(total.cached_input_tokens)],['Output tokens',fmt(total.output_tokens)]]));
-      for(const [d,title,label] of [['day','By day',r=>r.day],['task','By task',r=>(r.task_id??'Standalone')+' · '+(r.worker_kind==='multistep'?'Multi-step':'Standard')],['model','By model',r=>r.model??'Unknown']]){
+      content.replaceChildren(e('p','Recorded agent executions since '+date(data.from)+' · '+data.timezone+'. Best-effort telemetry; not account quota or billing. Cached input is included in input. Partial coverage is shown as samples / executions.'),stats([['Jobs with telemetry',fmt(total.jobs)],['Agent executions',fmt(total.executions)],['Input tokens',fmt(total.input_tokens)],['Cached input',fmt(total.cached_input_tokens)],['Output tokens',fmt(total.output_tokens)],['Input coverage',fmt(total.input_samples)+' / '+fmt(total.executions)],['Cached coverage',fmt(total.cached_samples)+' / '+fmt(total.executions)],['Output coverage',fmt(total.output_samples)+' / '+fmt(total.executions)]]));
+      for(const [d,title,label] of [['day','By day',r=>r.day],['task','By task',r=>r.task_id??'Unlinked'],['model','By requested model',r=>r.requested_model??'Default / unknown']]){
         content.append(e('h2',title),table([title.slice(3),'Jobs','Executions','Input','Cached input','Output','Avg execution (s)'],metricRows(data.groups,d).map(r=>[label(r),...values(r)])));
       }
       if(data.truncated)content.append(e('p','Usage groups truncated; narrow the window.','error'));
@@ -120,3 +119,4 @@ async function load(keepNotice=false){
   }catch(err){if(stamp===epoch){content.replaceChildren(e('p',err.message,'error'),btn('Retry',()=>load()));}}
 }
 load();
+setInterval(()=>{if(tab==='jobs'&&!busy&&!$('detail').open&&!document.hidden)void load(true,true);},15000);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateDefinition} from '../multi-step-definition.js';
-import {executeDefinition,normalizeMcp} from '../multi-step-execution.js';
+import {validateDefinition} from '../definition.js';
+import {executeDefinition,normalizeMcpResult} from '../execution.js';
 
 const def=(...steps:object[])=>({document:{dsl:'1.0.3',namespace:'switchboard',name:'test',version:'1.0.0'},do:steps});
 const expr=(s:string)=>'${ '+s+' }';
@@ -22,7 +22,7 @@ test('sequential data flow, skip passthrough, explicit output and context',async
   );
   const out=await executeDefinition(d,{id:5},async(name,args)=>{calls.push({name,args});return {data:{n:2}};},signal());
   assert.deepEqual(calls,[{name:'fixture_read',args:{id:5}}]);
-  assert.deepEqual(out.output,{value:4,literal:'${ . }'});
+  assert.deepEqual(out.result,{value:4,literal:'${ . }'});
   assert.deepEqual(out.steps.map(s=>s.status),['completed','skipped','completed']);
 });
 test('errors and invalid output prevent all later calls',async()=>{
@@ -45,17 +45,17 @@ test('cancellation stops subsequent steps',async()=>{
 });
 test('normalization deduplicates JSON text and preserves extra content',()=>{
   const content={count:0};
-  assert.deepEqual(normalizeMcp({structuredContent:content,content:[{type:'text',text:'{"count":0}'}]}),content);
-  assert.deepEqual(normalizeMcp({content:[{type:'text',text:'{"count":0}'}]}),content);
-  assert.deepEqual(normalizeMcp({structuredContent:content,content:[{type:'text',text:'{"count":0}'},{type:'text',text:'extra'}]}),{structuredContent:content,content:[{type:'text',text:'extra'}]});
-  assert.throws(()=>normalizeMcp({isError:true,content:[{type:'text',text:'secret'}]}),/MCP tool reported failure/);
+  assert.deepEqual(normalizeMcpResult({structuredContent:content,content:[{type:'text',text:'{"count":0}'}]}),content);
+  assert.deepEqual(normalizeMcpResult({content:[{type:'text',text:'{"count":0}'}]}),content);
+  assert.deepEqual(normalizeMcpResult({structuredContent:content,content:[{type:'text',text:'{"count":0}'},{type:'text',text:'extra'}]}),{structuredContent:content,content:[{type:'text',text:'extra'}]});
+  assert.throws(()=>normalizeMcpResult({isError:true,content:[{type:'text',text:'secret'}]}),/MCP tool reported failure/);
 });
 
-test('agent configuration requires a fresh session, explicit tools and direct output schema',()=>{
+test('agent configuration requires explicit tools and direct output schema',()=>{
   const output={schema:{format:'json',document:{type:'object',properties:{text:{type:'string'}},required:['text'],additionalProperties:false}}};
   const agent={call:'switchboard.agent',with:{instructions:'Analyze',enabled_tools:[]},output};
   assert.doesNotThrow(()=>validateDefinition(def({a:agent})));
-  assert.throws(()=>validateDefinition(def({a:{...agent,with:{...agent.with,session_mode:'resume'}}})),/fresh/);
+  assert.throws(()=>validateDefinition(def({a:{...agent,with:{...agent.with,session_mode:'resume'}}})),/unsupported/);
   assert.throws(()=>validateDefinition(def({a:{...agent,with:{instructions:'Analyze'}}})),/allowlist/);
   assert.throws(()=>validateDefinition(def({a:{...agent,output:undefined}})),/schema/);
   assert.throws(()=>validateDefinition(def({a:{...agent,output:{...output,as:expr('.')}}})),/subsequent set/);
@@ -75,5 +75,5 @@ test('HTML conversion is local, strict, and passes Markdown to the next MCP call
   }
   assert.throws(()=>validateDefinition(def({convert:{call:'switchboard.convert_html',with:{html:expr('.'),mode:'unknown'}}})),/expected markdown or text/);
   const plain=await executeDefinition(def({convert:{call:'switchboard.convert_html',with:{html,mode:'text'}}}),{},async()=>assert.fail('unexpected external call'),signal());
-  assert.equal(plain.output,'Title & facts\n\nSource');
+  assert.equal(plain.result,'Title & facts\n\nSource');
 });
