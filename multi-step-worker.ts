@@ -1,3 +1,4 @@
+import {startUsageCollector} from './usage-collector.js';
 import {readFileSync} from 'node:fs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {requiredEnv,parseResponse,type ClaimedJob,type Payload} from './contracts.js';
@@ -56,6 +57,8 @@ async function run(job:ClaimedJob){
     console.log('Multi-step settled',job.id,job.retry_count,error===undefined?'completed':'failed');
   }catch{console.error('Multi-step settlement unconfirmed');}
 }
+const stopCollector=startUsageCollector('multistep',home);
+try{
 console.log('Multi-step Executor ready');
 while(!stopping){
   try{
@@ -64,3 +67,5 @@ while(!stopping){
   }catch{console.error('Multi-step claim or execution unconfirmed');}
   if(!stopping)await sleep(2000);
 }
+
+}finally{await stopCollector();}

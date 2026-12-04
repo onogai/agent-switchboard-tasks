@@ -25,7 +25,7 @@ process.on('uncaughtException',fatal);
 const token=secret('MCP_TOKEN_FILE'),workerToken=secret('WORKER_TOKEN_FILE');
 const multiStepToken=secret('MULTI_STEP_WORKER_TOKEN_FILE');
 if(new Set([token,workerToken,multiStepToken]).size!==3)fatal(Error('MCP and Worker credentials must differ'));
-let boss:PgBoss;
+let boss!:PgBoss;
 const queue = 'tasks2'; // persisted identity; do not rename
 const multiStepQueue = 'tasks3';
 try{
