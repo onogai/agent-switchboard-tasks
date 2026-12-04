@@ -1,5 +1,5 @@
 {
-  "key": "chollometro-hot",
+  "task_id": "chollometro-hot",
   "cron": "18 * * * *",
   "timezone": "Europe/Madrid",
   "missed": "skip",

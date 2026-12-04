@@ -37,11 +37,11 @@ Require `status: accepted`. Save its `delivery_id`, `binding_id` and first `mess
 
 ## 2. Install the temporary callback handler
 
-Use `tasks_upsert_task` with this payload. Replace all placeholder destination/context occurrences, `request_id.const`, `binding_id.const`, integer `message_id.const`, and the result idempotency key with the values for the same accepted request. Use a unique schedule key. Validate the resulting definition with `tasks_validate_definition` before installing. The example IDs below are synthetic and must not be used as live identifiers.
+Use `tasks_upsert_task` with this payload. Replace all placeholder destination/context occurrences, `request_id.const`, `binding_id.const`, integer `message_id.const`, and the result idempotency key with the values for the same accepted request. Use a unique task_id. Validate the resulting definition with `tasks_validate_definition` before installing. The example IDs below are synthetic and must not be used as live identifiers.
 
 ```json
 {
-  "key": "telegram-approval-example-001",
+  "task_id": "telegram-approval-example-001",
   "cron": "* * * * *",
   "timezone": "Europe/Madrid",
   "definition": {

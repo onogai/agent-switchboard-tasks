@@ -17,7 +17,7 @@ function fixture(t:TestContext){
   const roots={artifacts:join(root,'artifacts'),sessions:join(root,'sessions'),archived:join(root,'archived')};
   const a=join(roots.artifacts,job,'0','0'),b=join(roots.artifacts,job,'2','0'),day=join(roots.sessions,'2026','11','30');
   for(const d of [a,b,day,roots.archived])mkdirSync(d,{recursive:true});
-  const read=async(args:Record<string,unknown>)=>getJobArtifact(z.object(artifactShape).parse({job_id:job,artifact:'events',...args}),async id=>id===job,0,roots);
+  const read=async(args:Record<string,unknown>)=>getJobArtifact(z.object(artifactShape).parse({job_id:job,step_index:0,artifact:'events',...args}),async id=>id===job,roots);
   return {root,roots,a,b,day,read};
 }
 test('existing attempts, exact selection, missing and empty artifacts',async t=>{
@@ -27,17 +27,17 @@ test('existing attempts, exact selection, missing and empty artifacts',async t=>
   writeFileSync(join(b,'stderr.log'),'');
   writeFileSync(join(b,'metadata.json'),JSON.stringify({status:'failed',session_id:null}));
   const p=await read({limit:2});
-  assert.equal(p.attempt,2);assert.equal(p.text,'one\r\ntwo\n');assert.equal(p.total_lines,3);assert.equal(p.next_offset,2);
+  assert.equal(p.attempt_index,2);assert.equal(p.text,'one\r\ntwo\n');assert.equal(p.total_lines,3);assert.equal(p.next_offset,2);
   assert.equal((await read({offset:p.next_offset})).text,'last');
-  assert.equal((await read({attempt:0})).text,'old\n');
-  assert.deepEqual(await read({artifact:'stderr'}),{job_id:job,attempt:2,artifact:'stderr',text:'',total_lines:0,next_offset:null,next_line_byte_offset:null});
+  assert.equal((await read({attempt_index:0})).text,'old\n');
+  assert.deepEqual(await read({artifact:'stderr'}),{job_id:job,attempt_index:2,step_index:0,artifact:'stderr',text:'',total_lines:0,next_offset:null,next_line_byte_offset:null});
   assert.match((await read({artifact:'metadata'})).text,/failed/);
-  await assert.rejects(()=>read({attempt:1}),/Unknown execution attempt/);
+  await assert.rejects(()=>read({attempt_index:1}),/Unknown execution attempt/);
   await assert.rejects(()=>read({artifact:'final'}),/Artifact missing/);
   await assert.rejects(()=>read({artifact:'session'}),/not recorded/);
   await assert.rejects(()=>read({job_id:other}),/Unknown Job/);
   await assert.rejects(()=>read({job_id:'../../etc'}));
-  await assert.rejects(()=>read({attempt:-1}));
+  await assert.rejects(()=>read({attempt_index:-1}));
 });
 test('bounded UTF-8 pages reconstruct long records without changing line endings',async t=>{
   const {b,read}=fixture(t);
@@ -59,7 +59,7 @@ test('fresh and interrupted attempts resolve native history; archived compressed
   writeFileSync(join(a,'events.jsonl'),JSON.stringify({type:'thread.started',thread_id:session})+'\n');
   writeFileSync(join(b,'metadata.json'),JSON.stringify({session_id:session}));
   writeFileSync(join(day,file),native);
-  assert.equal((await read({artifact:'session',attempt:0})).text,native);
+  assert.equal((await read({artifact:'session',attempt_index:0})).text,native);
   assert.equal((await read({artifact:'session'})).text,native);
   rmSync(join(day,file));
   await assert.rejects(()=>read({artifact:'session'}),/missing or not persisted/);
@@ -77,5 +77,5 @@ test('reject symlinks for job, attempt and artifact; never follow session symlin
   await assert.rejects(()=>read({job_id:other}),/Unsafe artifact path/);
   writeFileSync(join(a,'metadata.json'),JSON.stringify({session_id:session}));
   symlinkSync(outside,join(day,file));
-  await assert.rejects(()=>read({artifact:'session',attempt:0}),/Unsafe artifact path/);
+  await assert.rejects(()=>read({artifact:'session',attempt_index:0}),/Unsafe artifact path/);
 });

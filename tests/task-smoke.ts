@@ -7,9 +7,9 @@ import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/st
 import {readFileSync} from 'node:fs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {z} from 'zod';
-import {enable,disable,executionGate} from '../runtime-gate.js';
+import {resumeClaims,pauseClaims,claimPauseFile} from '../claim-gate.js';
 const secret=(name:string)=>readFileSync(process.env[name]!,'utf8').trim();
-const queueToken=secret('MCP_TOKEN_FILE'),workerToken=secret('WORKER_TOKEN_FILE');
+const queueToken=secret('MCP_TOKEN_FILE'),workerToken=secret('EXECUTOR_TOKEN_FILE');
 const fixtureToken='disposable-fixture-core-token-not-production';
 const app=express();
 let readCount=0,ackCount=0,profileCount=0,updateCount=0;
@@ -104,9 +104,9 @@ const feedback={...definition,do:[
 ]};
 async function wait(id:string,state:string){
   for(let i=0;i<60;i++){
-    const {job}=await call('get_job',{id});
+    const {job}=await call('get_job',{job_id:id});
     if(job?.state===state)return job;
-    if(job&&['completed','failed','cancelled'].includes(job.state))throw Error('Unexpected Multi-step Job state '+job.state);
+    if(job&&['completed','failed','cancelled'].includes(job.state))throw Error('Unexpected Job state '+job.state);
     await sleep(500);
   }
   throw Error('Job did not settle');
@@ -117,30 +117,30 @@ try{
   const listed=await c.listTools();
   assert.deepEqual(listed.tools,catalog);
   console.log('PASS single Task MCP catalog');
-  assert.equal((await post('/worker/claim',queueToken)).status,401);
+  assert.equal((await post('/executor/claim',queueToken)).status,401);
   assert.equal((await post('/multi-step-worker/claim',workerToken)).status,404);
   assert.equal((await post('/mcp',workerToken)).status,401);
   assert.deepEqual(await call('validate_definition',{definition}),{valid:true});
   await assert.rejects(call('create_job',{definition:{document:{},do:[]}}));
-  await assert.rejects(call('upsert_task',{key:'invalid',cron:'0 0 1 1 *',definition:{document:{},do:[]}}));
-  await call('upsert_task',{key:'fixture-schedule',cron:'0 0 1 1 *',definition,input:{empty:true,fail:false}});
-  assert.equal((await call('get_task',{key:'fixture-schedule'})).task.key,'fixture-schedule');
-  await call('delete_task',{key:'fixture-schedule'});
-  disable(executionGate);
+  await assert.rejects(call('upsert_task',{task_id:'invalid',cron:'0 0 1 1 *',definition:{document:{},do:[]}}));
+  await call('upsert_task',{task_id:'fixture-schedule',cron:'0 0 1 1 *',definition,input:{empty:true,fail:false}});
+  assert.equal((await call('get_task',{task_id:'fixture-schedule'})).task.task_id,'fixture-schedule');
+  await call('delete_task',{task_id:'fixture-schedule'});
+  pauseClaims(claimPauseFile);
   const fresh=await call('create_job',{definition,input:{empty:false,fail:false}});
-  assert.equal((await call('get_job',{id:fresh.id})).job.state,'created');
-  assert((await call('list_jobs',{state:'created'})).jobs.some((j:{id:string})=>j.id===fresh.id));
-  enable(executionGate);
-  await wait(fresh.id,'completed');
+  assert.equal((await call('get_job',{job_id:fresh.job_id})).job.state,'created');
+  assert((await call('list_jobs',{state:'created'})).jobs.some((j:{job_id:string})=>j.job_id===fresh.job_id));
+  resumeClaims(claimPauseFile);
+  await wait(fresh.job_id,'completed');
   assert.equal(readCount,1);assert.equal(ackCount,1);
   const empty=await call('create_job',{definition,input:{empty:true,fail:false}});
-  await wait(empty.id,'completed');assert.equal(readCount,2);assert.equal(ackCount,1);
+  await wait(empty.job_id,'completed');assert.equal(readCount,2);assert.equal(ackCount,1);
   const failed=await call('create_job',{definition,input:{empty:false,fail:true}});
-  await wait(failed.id,'failed');assert.equal(readCount,3);assert.equal(ackCount,1);
+  await wait(failed.job_id,'failed');assert.equal(readCount,3);assert.equal(ackCount,1);
   console.log('PASS Task execution, validation, private MCP, conditional skip, failure without ACK');
   assert.deepEqual(await call('validate_definition',{definition:feedback}),{valid:true});
   async function submit(input:object,state:string){
-    const {id}=await call('create_job',{definition:feedback,input});
+    const {job_id:id}=await call('create_job',{definition:feedback,input});
     return await wait(id,state);
   }
   const emptyFeedback=await submit({empty:true,fail_agent:false},'completed');
@@ -154,15 +154,15 @@ try{
   rejectUpdate=true;
   await submit({empty:false,fail_agent:false},'failed');
   assert.equal(updateCount,1);assert.equal(ackCount,2);
-  console.log('PASS Multi-step two fresh agent calls, usage, empty Inbox, failed agent/update without ACK');
+  console.log('PASS two fresh agent calls, usage, empty Inbox, failed agent/update without ACK');
   const task=JSON.parse(readFileSync(new URL('./chollometro-hot.json',import.meta.url),'utf8'));
   assert.deepEqual(await call('validate_definition',{definition:task.definition}),{valid:true});
   // Admit the actual schedule contract, without allowing it to fire.
   await call('upsert_task',{...task,cron:'0 0 1 1 *'});
-  await call('delete_task',{key:task.key});
+  await call('delete_task',{task_id:task.task_id});
   async function shopping(mode:string,state:string,expected:string[]){
     scenario=mode;shoppingCalls=[];shoppingJobId=undefined;
-    const {id}=await call('create_job',{definition:task.definition,retry_limit:0});
+    const {job_id:id}=await call('create_job',{definition:task.definition,retry_limit:0});
     const result=await wait(id,state);
     assert.deepEqual(shoppingCalls,expected,mode);
     assert.equal(shoppingJobId,id.replaceAll('-',''));
@@ -170,11 +170,11 @@ try{
   }
   const emptyShopping=await shopping('empty','completed',['rss']);
   assert.deepEqual(emptyShopping.output.usage,{});
-  assert.deepEqual(emptyShopping.output.output,{count:0,candidate_count:0,selected_count:0,message_ids:[],batch_id:null,acknowledged:false,has_more:false,report:null});
+  assert.deepEqual(emptyShopping.output.result,{count:0,candidate_count:0,selected_count:0,message_ids:[],batch_id:null,acknowledged:false,has_more:false,report:null});
   const emptyAck=await shopping('empty-ack','completed',['rss','ack']);
-  assert.equal(emptyAck.output.output.acknowledged,true);assert.deepEqual(emptyAck.output.usage,{});
+  assert.equal(emptyAck.output.result.acknowledged,true);assert.deepEqual(emptyAck.output.usage,{});
   const successShopping=await shopping('success','completed',['rss','profile','delivery','ack']);
-  assert.deepEqual(successShopping.output.output,{count:1,candidate_count:1,selected_count:0,message_ids:['42'],batch_id:batchId,acknowledged:true,has_more:true,report:'<b>Fixture</b> · ❌ не варто'});
+  assert.deepEqual(successShopping.output.result,{count:1,candidate_count:1,selected_count:0,message_ids:['42'],batch_id:batchId,acknowledged:true,has_more:true,report:'<b>Fixture</b> · ❌ не варто'});
   assert.deepEqual(successShopping.output.usage,{input_tokens:10,cached_input_tokens:5,output_tokens:2});
   await shopping('rss-error','failed',['rss']);
   await shopping('profile-error','failed',['rss','profile']);
@@ -185,7 +185,7 @@ try{
   await shopping('ack-failed','failed',['rss','profile','delivery','ack']);
   console.log('PASS actual Chollometro Task Definition: one agent, zero recommendations delivered, empty/ACK paths, source/profile/analysis/delivery failures, correlation');
 }finally{
-  enable(executionGate);
+  resumeClaims(claimPauseFile);
   await c.close();
   await new Promise<void>(resolve=>listener.close(()=>resolve()));
 }

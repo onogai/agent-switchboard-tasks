@@ -74,7 +74,7 @@ class TasksE2E(harness.RealPostgresRegistryTests):
         self.service(name, "tasksstepworker")
         queue = self.service(name, "tasks")
         self.assertIn("Operator pause", self.docker("exec", queue, "node", "executor-control.js", "status"))
-        expected = {"create_job","upsert_task","delete_task","list_tasks","get_task","preview_task","validate_definition","list_jobs","get_job","get_job_artifact","get_usage_observations"}
+        expected = {"create_job","upsert_task","delete_task","list_tasks","get_task","preview_schedule","validate_definition","list_jobs","get_job","get_job_artifact","get_usage_observations"}
         for _ in range(30):
             records = {t["upstream_name"]:t for t in self.tools(target, name)}
             if {k for k,v in records.items() if v["status"] != "missing"} == expected:
@@ -84,9 +84,10 @@ class TasksE2E(harness.RealPostgresRegistryTests):
             self.fail("Updated MCP catalog did not appear")
         read = records["get_task"]
         self.assertTrue(self.approve(target, read["id"]))
-        result = self.invoke(target, read["id"], "interactive", {"key":"preserved"})
+        result = self.invoke(target, read["id"], "interactive", {"task_id":"preserved"})
         task = json.loads(result["text"][0])["task"]
         self.assertEqual(task["data"]["definition"], definition)
+        self.assertEqual(task["task_id"], "preserved")
         self.assertEqual(task["name"], "tasks3")
         # Ordinary updates work again with the contracted service manifest.
         self.cli("addon", "update", name, "--dry-run")

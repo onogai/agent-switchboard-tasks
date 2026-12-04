@@ -56,7 +56,17 @@ function jobData(a:{definition:Payload,input:Payload}){
   return {definition:a.definition,input:a.input};
 }
 const reply = (value:unknown) => ({content:[{type:'text' as const,text:JSON.stringify(value)}]});
-const key = z.string().min(1).max(100);
+const taskIdShape = z.string().min(1).max(100);
+function publicTask<T extends {key:string}>(schedule:T|null|undefined){
+  if(!schedule)return null;
+  const {key,...data}=schedule;
+  return {task_id:key,...data};
+}
+function publicJob<T extends {id:string}>(job:T|null|undefined){
+  if(!job)return null;
+  const {id,...data}=job;
+  return {job_id:id,...data};
+}
 const applyAttemptCommand = async (fn:(name:string,id:{id:string,retryCount:number},data?:object)=>Promise<CommandResponse>, a:Attempt, data?:object) => {
   const result = await fn(queue, {id:a.id,retryCount:a.retry_count}, ...(data === undefined ? [] : [data]));
   if (result.affected !== 1) throw new QueueError('Attempt not accepted');
@@ -80,7 +90,7 @@ function createServer() {
       catch(e) { return {isError:true,content:[{type:'text' as const,text:safeError(e)}]}; }
     });
   tool('get_usage_observations','Read original provider usage observations for research. Use filters and small pages; observations are snapshots, not deltas.',observationReadShape,true,a=>usage.listProviderObservations(a));
-  tool('preview_task','Preview future occurrences without creating a schedule.',{cron:z.string().min(1),timezone:z.string().default('UTC'),count:z.number().int().min(1).max(20).default(5)},true,async a=>({occurrences:boss.previewSchedule(a.cron,{tz:a.timezone,count:a.count})}));
+  tool('preview_schedule','Preview future occurrences without creating a schedule.',{cron:z.string().min(1),timezone:z.string().default('UTC'),count:z.number().int().min(1).max(20).default(5)},true,async a=>({occurrences:boss.previewSchedule(a.cron,{tz:a.timezone,count:a.count})}));
   tool('list_jobs','List recent job executions, newest first. Use get_job for full results.',{
     task_id:z.string().optional(),
     state:z.enum(['created','retry','active','completed','cancelled','failed']).optional(),
@@ -92,7 +102,7 @@ function createServer() {
     // pg-boss 12.40 findJobs is oldest-first and has no state/time-range filters.
     // Reuse its pool and pinned schema; filter/order/limit in PostgreSQL.
     const {rows}=await boss.getDb().executeSql(`
-      SELECT id, CASE WHEN jsonb_typeof(data->'task_id')='string' THEN data->>'task_id' END AS task_id,
+      SELECT id AS job_id, CASE WHEN jsonb_typeof(data->'task_id')='string' THEN data->>'task_id' END AS task_id,
         state, retry_count, created_on, started_on, completed_on
       FROM pgboss.job
       WHERE name=$1
@@ -105,23 +115,23 @@ function createServer() {
     `,[queue,a.task_id??null,a.state??null,a.created_from??null,a.created_to??null,a.limit+1,a.offset]);
     return {jobs:rows.slice(0,a.limit),next_offset:rows.length>a.limit?a.offset+a.limit:null};
   });
-  tool('get_job_artifact','Read a Job attempt artifact or native Codex session history. Paginate by line and line_byte_offset.',{...artifactShape,step_index:z.number().int().nonnegative()},true,a=>{const {step_index,...input}=a;return getJobArtifact(input,async id=>!!await boss.getJobById(queue,id),step_index);});
+  tool('get_job_artifact','Read an agent step artifact or native Codex session history. attempt_index starts at 0; omitted selects the latest recorded attempt. step_index is the zero-based Definition step index. Paginate by line and line_byte_offset.',artifactShape,true,a=>getJobArtifact(a,async id=>!!await boss.getJobById(queue,id)));
   tool('validate_definition','Validate a Task Definition without enqueueing.',{definition:payload},true,a=>{
     try{validateDefinition(a.definition);}catch(e){if(e instanceof DefinitionError)throw new QueueError(e.message);throw e;}
     return {valid:true};
   });
   tool('create_job','Enqueue a Job.',{...definitionShape,...opts},false,async a=>{
     const id=await boss.send(queue,jobData(a),jobOptions(a));
-    if(!id)throw new QueueError('Job not enqueued');return {id};
+    if(!id)throw new QueueError('Job not enqueued');return {job_id:id};
   });
-  tool('upsert_task','Create or replace a Task schedule.',{key,cron:z.string().min(1),timezone:z.string().default('UTC'),missed:z.enum(['skip','once']).default('skip'),...definitionShape,...opts},false,async a=>{
-    await boss.schedule(queue,a.cron,{...jobData(a),task_id:a.key},{...jobOptions(a),key:a.key,tz:a.timezone,missed:a.missed});
-    return {task:await boss.getSchedule(queue,a.key)};
+  tool('upsert_task','Create or replace a Task schedule.',{task_id:taskIdShape,cron:z.string().min(1),timezone:z.string().default('UTC'),missed:z.enum(['skip','once']).default('skip'),...definitionShape,...opts},false,async a=>{
+    await boss.schedule(queue,a.cron,{...jobData(a),task_id:a.task_id},{...jobOptions(a),key:a.task_id,tz:a.timezone,missed:a.missed});
+    return {task:publicTask(await boss.getSchedule(queue,a.task_id))};
   });
-  tool('delete_task','Delete a Task schedule; generated Jobs are unaffected.',{key},false,async a=>{await boss.unschedule(queue,a.key);return {removed:true};});
-  tool('list_tasks','List Task schedules.',{},true,async()=>({tasks:await boss.getSchedules(queue)}));
-  tool('get_task','Read one Task schedule.',{key},true,async a=>({task:await boss.getSchedule(queue,a.key)??null}));
-  tool('get_job','Read a Job and result.',{id:z.string().uuid()},true,async a=>({job:await boss.getJobById(queue,a.id)??null}));
+  tool('delete_task','Delete a Task schedule; generated Jobs are unaffected.',{task_id:taskIdShape},false,async a=>{await boss.unschedule(queue,a.task_id);return {removed:true};});
+  tool('list_tasks','List Task schedules.',{},true,async()=>({tasks:(await boss.getSchedules(queue)).map(publicTask)}));
+  tool('get_task','Read one Task schedule.',{task_id:taskIdShape},true,async a=>({task:publicTask(await boss.getSchedule(queue,a.task_id))}));
+  tool('get_job','Read a Job and result.',{job_id:z.string().uuid()},true,async a=>({job:publicJob(await boss.getJobById(queue,a.job_id))}));
   return s;
 }
 const app=express();

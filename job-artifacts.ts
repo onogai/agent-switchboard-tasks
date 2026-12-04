@@ -10,10 +10,11 @@ const uint=()=>z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const artifactShape={
   job_id:z.string().uuid(),
   artifact:z.enum(['events','stderr','final','metadata','session']),
-  attempt:uint().optional(),
+  attempt_index:uint().optional(),
   offset:uint().default(0),
   limit:z.number().int().min(1).max(500).default(50),
-  line_byte_offset:uint().default(0)
+  line_byte_offset:uint().default(0),
+  step_index:uint()
 };
 type Request=z.infer<z.ZodObject<typeof artifactShape>>;
 type Roots={artifacts:string,sessions:string,archived:string};
@@ -94,8 +95,8 @@ async function page(fd:number,a:Request,compressed=false){
   const next=cut??(line-a.offset>a.limit?{offset:a.offset+a.limit,line_byte_offset:0}:null);
   return {text:raw.toString('utf8'),total_lines:line,next_offset:next?.offset??null,next_line_byte_offset:next?.line_byte_offset??null};
 }
-async function sessionId(attempt:number){
-  const metadata=optional(()=>regular(at(attempt,names.metadata)));
+async function sessionId(step:number){
+  const metadata=optional(()=>regular(at(step,names.metadata)));
   if(metadata!==undefined){
     try{
       // Existing runner writes bounded summary/usage metadata, not raw history.
@@ -109,7 +110,7 @@ async function sessionId(attempt:number){
     }catch(e){if(e instanceof SyntaxError)fail('Invalid attempt metadata');throw e;}
     finally{closeSync(metadata);}
   }
-  const events=optional(()=>regular(at(attempt,names.events)));
+  const events=optional(()=>regular(at(step,names.events)));
   if(events===undefined)return null;
   try{
     // The existing runner caps its event log at 8 MiB.
@@ -158,8 +159,7 @@ function rollout(id:string,r:Roots):Rollout{
   }catch(e){if(found)closeSync(found.fd);throw e;}
 }
 
-export async function getJobArtifact(input:Request,jobExists:(id:string)=>Promise<boolean>,stepIndex:number,r:Roots=roots){
-  if(!Number.isSafeInteger(stepIndex)||stepIndex<0)fail('Invalid step index');
+export async function getJobArtifact(input:Request,jobExists:(id:string)=>Promise<boolean>,r:Roots=roots){
   const a=z.object(artifactShape).parse(input);
   if(!uuid.test(a.job_id))fail('Invalid Job ID');
   const id=a.job_id.toLowerCase();
@@ -167,32 +167,32 @@ export async function getJobArtifact(input:Request,jobExists:(id:string)=>Promis
   try{
     const job=optional(()=>dir(at(root,id)));
     if(job===undefined){
-      if(await jobExists(id))fail(a.attempt===undefined?'No recorded execution attempt for Job':'Unknown execution attempt');
+      if(await jobExists(id))fail(a.attempt_index===undefined?'No recorded execution attempt for Job':'Unknown execution attempt');
       fail('Unknown Job');
     }
     try{
       const attempts=readdirSync(at(job!,''),{withFileTypes:true})
         .filter(e=>(e.isDirectory()||e.isSymbolicLink())&&/^(0|[1-9]\d*)$/.test(e.name))
         .map(e=>Number(e.name)).filter(Number.isSafeInteger);
-      const selected=a.attempt??attempts.reduce((latest,n)=>Math.max(latest,n),-1);
-      if(!attempts.includes(selected))fail(a.attempt===undefined?'No recorded execution attempt for Job':'Unknown execution attempt');
+      const selected=a.attempt_index??attempts.reduce((latest,n)=>Math.max(latest,n),-1);
+      if(!attempts.includes(selected))fail(a.attempt_index===undefined?'No recorded execution attempt for Job':'Unknown execution attempt');
       const attempt=dir(at(job!,String(selected)));
       try{
-        const step=optional(()=>dir(at(attempt,String(stepIndex))));
+        const step=optional(()=>dir(at(attempt,String(a.step_index))));
         if(step===undefined)fail('No recorded agent artifact for step');
         const source=step!;
         try{
         let file:Rollout;
         if(a.artifact==='session'){
           const id=await sessionId(source);
-          if(!id)fail('Native session not recorded for attempt');
+          if(!id)fail('Native session not recorded for step');
           file=rollout(id!,r);
         }else{
           const fd=optional(()=>regular(at(source,names[a.artifact as keyof typeof names])));
-          if(fd===undefined)fail('Artifact missing for attempt');
+          if(fd===undefined)fail('Artifact missing for step');
           file={fd:fd!,compressed:false};
         }
-        return {job_id:id,attempt:selected,artifact:a.artifact,...await page(file.fd,a,file.compressed)};
+        return {job_id:id,attempt_index:selected,step_index:a.step_index,artifact:a.artifact,...await page(file.fd,a,file.compressed)};
         }finally{closeSync(source);}
       }finally{closeSync(attempt);}
     }finally{closeSync(job!);}
