@@ -1,0 +1,6 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tasks</title><link rel="stylesheet" href="style.css"><script src="app.js" defer></script></head>
+<body><main><header><div><h1>Tasks</h1><p>Schedules, execution history and local usage</p></div><button id="refresh" type="button">Refresh</button></header>
+<nav aria-label="Tasks sections"><button data-tab="tasks" aria-current="page">Tasks</button><button data-tab="jobs">Jobs</button><button data-tab="usage">Usage</button></nav>
+<p id="notice" role="status" aria-live="polite"></p><section id="filters"></section><section id="content" aria-live="polite"></section>
+<dialog id="detail"><header><h2 id="detail-title"></h2><button id="close" type="button">Close</button></header><section id="detail-body"></section></dialog></main></body></html>

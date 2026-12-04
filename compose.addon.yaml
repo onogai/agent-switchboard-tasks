@@ -15,6 +15,7 @@ services:
       MCP_TOKEN_FILE: /run/secrets/mcptoken
       WORKER_TOKEN_FILE: /run/secrets/workertoken
       MULTI_STEP_WORKER_TOKEN_FILE: /run/secrets/multisteptoken
+      ADMIN_TOKEN_FILE: /run/secrets/admintoken
     volumes:
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/runtime"
@@ -36,6 +37,22 @@ services:
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/multisteptoken"
         target: /run/secrets/multisteptoken
+        read_only: true
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/admintoken"
+        target: /run/secrets/admintoken
+        read_only: true
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/stepartifacts"
+        target: /step-artifacts
+        read_only: true
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/stepcodexhome/sessions"
+        target: /step-sessions
+        read_only: true
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE:?}/stepcodexhome/archived_sessions"
+        target: /step-archived-sessions
         read_only: true
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/artifacts"

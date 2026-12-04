@@ -1,3 +1,4 @@
+import {operatorApi} from './operator-api.js';
 import {scheduleControl} from './schedule-control.js';
 import {usageStorage,executionShape,observationShape,observationReadShape,sessionQueryShape} from './usage-storage.js';
 import express,{type ErrorRequestHandler} from 'express';
@@ -25,7 +26,8 @@ process.on('unhandledRejection',fatal);
 process.on('uncaughtException',fatal);
 const token=secret('MCP_TOKEN_FILE'),workerToken=secret('WORKER_TOKEN_FILE');
 const multiStepToken=secret('MULTI_STEP_WORKER_TOKEN_FILE');
-if(new Set([token,workerToken,multiStepToken]).size!==3)fatal(Error('MCP and Worker credentials must differ'));
+const adminToken=secret('ADMIN_TOKEN_FILE');
+if(new Set([token,workerToken,multiStepToken,adminToken]).size!==4)fatal(Error('Tasks credentials must differ'));
 let boss!:PgBoss;
 const queue = 'tasks2'; // persisted identity; do not rename
 const multiStepQueue = 'tasks3';
@@ -217,6 +219,7 @@ for(const [kind,prefix] of [['legacy','/worker/'],['multistep','/multi-step-work
   workerRoute('usage/observation',observationShape,a=>usage.observation(kind,a),prefix);
   workerRoute('usage/sessions',sessionQueryShape,a=>usage.sessions(kind,a),prefix);
 }
+app.use('/internal/ui',authorize(adminToken),express.json({limit:'32kb'}),operatorApi(boss,schedules));
 const rejectRequest:ErrorRequestHandler=(_error,_req,res,_next)=>{console.error('Tasks request rejected');if(!res.headersSent)res.status(400).json({error:'Invalid request'});};
 app.use(rejectRequest);
 const http=app.listen(8776,'0.0.0.0',()=>{
