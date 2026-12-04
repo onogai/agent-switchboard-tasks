@@ -4,7 +4,8 @@ const timestamp=z.string().datetime({offset:true});
 const scope={worker_id:id,provider:z.literal('openai'),account_id:id};
 export const executionShape={...scope,account_id:id.nullable(),execution_id:id,job_id:z.string().uuid(),task_id:id.nullable(),attempt:z.number().int().nonnegative(),step_index:z.number().int().nonnegative().nullable(),step_name:id.nullable(),session_id:id.nullable(),session_created_at:timestamp.nullable(),started_at:timestamp,finished_at:timestamp,model:id.nullable(),reasoning_effort:id.nullable(),usage:z.record(z.unknown()),status:z.enum(['succeeded','failed'])};
 export const observationShape={...scope,observation_id:z.string().uuid(),endpoint:z.enum(['account','threads','history']),request:z.record(z.unknown()),fetched_at:timestamp,http_status:z.number().int().min(100).max(599),response:z.unknown().refine(v=>v!==undefined)};
-export const sessionQueryShape={...scope,delay_seconds:z.number().int().min(0).max(604800).default(21600),horizon_seconds:z.number().int().min(1).max(2592000).default(604800)};
+export const observationReadShape={endpoint:observationShape.endpoint.optional(),worker_id:id.optional(),account_id:id.optional(),since:timestamp.optional(),until:timestamp.optional(),limit:z.number().int().min(1).max(20).default(5),offset:z.number().int().nonnegative().default(0)};
+export const sessionQueryShape={...scope,delay_seconds:z.number().int().min(0).max(604800).default(21600),horizon_seconds:z.number().int().min(1).max(2592000).default(172800)};
 type Db={executeSql:(sql:string,values?:any[])=>Promise<{rows:any[]}>};
 export function usageStorage(db:Db){
   return {
@@ -36,11 +37,20 @@ export function usageStorage(db:Db){
         [kind,a.observation_id,a.worker_id,a.provider,a.account_id,a.endpoint,a.fetched_at,JSON.stringify(a)]);
       return {accepted:true};
     },
+    async observations(a:z.infer<z.ZodObject<typeof observationReadShape>>){
+      const {rows}=await db.executeSql(`SELECT worker_kind,payload FROM usage_analytics.observations
+        WHERE ($1::text IS NULL OR endpoint=$1) AND ($2::text IS NULL OR worker_id=$2)
+        AND ($3::text IS NULL OR account_id=$3) AND ($4::timestamptz IS NULL OR fetched_at >= $4)
+        AND ($5::timestamptz IS NULL OR fetched_at <= $5)
+        ORDER BY fetched_at DESC,worker_kind,worker_id,observation_id LIMIT $6 OFFSET $7`,
+        [a.endpoint??null,a.worker_id??null,a.account_id??null,a.since??null,a.until??null,a.limit+1,a.offset]);
+      return {observations:rows.slice(0,a.limit),next_offset:rows.length>a.limit?a.offset+a.limit:null};
+    },
     async sessions(kind:string,a:z.infer<z.ZodObject<typeof sessionQueryShape>>){
       const {rows}=await db.executeSql(`SELECT session_id AS thread_id,min(session_created_at) AS created_at
         FROM usage_analytics.executions WHERE worker_kind=$1 AND worker_id=$2 AND provider=$3 AND account_id=$4
         AND session_id IS NOT NULL AND session_created_at IS NOT NULL
-        GROUP BY session_id HAVING max(finished_at)<=now()-($5::int*interval '1 second')
+        GROUP BY session_id HAVING min(finished_at)<=now()-($5::int*interval '1 second')
         AND max(finished_at)>=now()-($6::int*interval '1 second')
         ORDER BY min(session_created_at),session_id`,
         [kind,a.worker_id,a.provider,a.account_id,a.delay_seconds,a.horizon_seconds]);

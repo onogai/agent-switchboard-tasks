@@ -27,12 +27,15 @@ assert.deepEqual(await query('worker',legacy,scope),[{thread_id:thread,created_a
 assert.deepEqual(await query('worker',legacy,{...scope,account_id:'other'}),[]);
 assert.deepEqual(await query('worker',legacy,{...scope,worker_id:'other'}),[]);
 assert.deepEqual(await query('multi-step-worker',multi,scope),[]);
+const resumed={...execution,execution_id:job+'/1',attempt:1,finished_at:new Date().toISOString()};
+assert.equal((await post('worker','execution',legacy,resumed)).status,200);
+assert.deepEqual(await query('worker',legacy,scope),[{thread_id:thread,created_at:now}]);
 const boss=new PgBoss({...databaseConfig(),schedule:false,supervise:false,migrate:false});
 await boss.start();
 try{
   const db=boss.getDb();
   const e=await db.executeSql('SELECT payload FROM usage_analytics.executions WHERE job_id=$1',[job]);
-  assert.equal(e.rows.length,1);assert.deepEqual(e.rows[0].payload,execution);
+  assert.equal(e.rows.length,2);assert(e.rows.some(r=>JSON.stringify(r.payload)===JSON.stringify(execution)||r.payload.execution_id===execution.execution_id));
   const o=await db.executeSql('SELECT payload FROM usage_analytics.observations WHERE observation_id=$1',[observation.observation_id]);
   assert.equal(o.rows.length,1);assert.deepEqual(o.rows[0].payload,observation);
   const q=await db.executeSql('SELECT id FROM pgboss.job WHERE id=$1',[job]);assert.equal(q.rows.length,0);

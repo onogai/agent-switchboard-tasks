@@ -1,4 +1,4 @@
-import {usageStorage,executionShape,observationShape,sessionQueryShape} from './usage-storage.js';
+import {usageStorage,executionShape,observationShape,observationReadShape,sessionQueryShape} from './usage-storage.js';
 import express,{type ErrorRequestHandler} from 'express';
 import {requiredEnv,attemptShape as attempt,payload,type Attempt,type Payload} from './contracts.js';
 import type {CommandResponse,SendOptions} from 'pg-boss';
@@ -110,6 +110,7 @@ function createServer() {
   tool('delete_task','Delete a scheduled Task; already generated Jobs are unaffected.',{key},false,async a=>{
     await boss.unschedule(queue,a.key);return {removed:true};
   });
+  tool('get_usage_observations','Read original provider usage observations for research. Use filters and small pages; observations are snapshots, not deltas.',observationReadShape,true,a=>usage.observations(a));
   tool('list_tasks','List scheduled Task definitions.',{},true,async()=>({tasks:await boss.getSchedules(queue)}));
   tool('get_task','Read one scheduled Task definition.',{key},true,async a=>({task:await boss.getSchedule(queue,a.key)??null}));
   tool('preview_task','Preview future occurrences without creating a schedule.',{cron:z.string().min(1),timezone:z.string().default('UTC'),count:z.number().int().min(1).max(20).default(5)},true,async a=>({occurrences:boss.previewSchedule(a.cron,{tz:a.timezone,count:a.count})}));
