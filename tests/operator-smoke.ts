@@ -60,7 +60,9 @@ try{
       assert.notEqual(page.jobs[0].job_id,next.jobs[0].job_id);
       assert.equal((await api('tasks')).tasks.find((t:{task_id:string})=>t.task_id===task_id).last.job_id,page.jobs[0].job_id);
       const usage=await api('usage?days=7&timezone=Europe%2FMadrid');
-      assert(Array.isArray(usage.groups));
+      const fixture=usage.groups.find((x:{dimension:string,task_id:string})=>x.dimension==='task'&&x.task_id==='fixture-task');
+      assert(fixture);assert.equal(fixture.executions,2);assert.equal(fixture.jobs,1);assert.equal(Number(fixture.input_tokens),246);assert.equal(fixture.cached_input_tokens,null);assert.equal(fixture.cached_samples,0);
+      assert.equal((await raw('/internal/ui/api/usage?timezone=not-a-zone',admin)).status,409);
       assert.equal((await get()).task.paused,true);
     }finally{
       await boss.cancel('tasks3',manual.job_id);await boss.cancel('tasks3',second.job_id);await action('delete');

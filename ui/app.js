@@ -52,7 +52,7 @@ async function action(t,action){
   if(action==='run'&&!confirm('Enqueue a new Job for '+t.task_id+'?'))return;
   busy=true;notice('Updating…');
   for(const b of $('content').querySelectorAll('button'))b.disabled=true;
-  try{const r=await request('task/action',{queue:t.queue,key:t.task_id,action});notice(r.job_id?'Job queued: '+r.job_id:'Schedule updated');}
+  try{const r=await request('task/action',{task_id:t.task_id,action});notice(r.job_id?'Job queued: '+r.job_id:'Schedule updated');}
   catch(err){notice(err.message,true);}
   finally{busy=false;await load(true);}
 }
