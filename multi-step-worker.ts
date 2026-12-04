@@ -1,3 +1,4 @@
+import {startUsageCollector} from './usage-collector.js';
 import {readFileSync} from 'node:fs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {requiredEnv,parseResponse,type ClaimedJob,type Payload} from './contracts.js';
@@ -41,7 +42,7 @@ async function run(job:ClaimedJob){
   const mcp=privateMcp(core,coreToken,abort.signal,deadline);
   let result:Payload|undefined,error:string|undefined;
   try{
-    result=await executeDefinition(job.data.definition,job.data.input??{},mcp.call,abort.signal,deadline,request=>runAgent(request,{jobId:job.id,attempt:job.retry_count,deadline,signal:abort.signal,home,artifacts,binary}),job.id.replaceAll('-',''));
+    result=await executeDefinition(job.data.definition,job.data.input??{},mcp.call,abort.signal,deadline,request=>runAgent(request,{jobId:job.id,taskId:typeof job.data.task_id==='string'?job.data.task_id:null,attempt:job.retry_count,deadline,signal:abort.signal,home,artifacts,binary}),job.id.replaceAll('-',''));
   }catch(e){
     error=abort.signal.aborted?'Job aborted or deadline exceeded':e instanceof DefinitionError||e instanceof StepError?e.message:'Execution failed';
   }finally{
@@ -56,6 +57,8 @@ async function run(job:ClaimedJob){
     console.log('Multi-step settled',job.id,job.retry_count,error===undefined?'completed':'failed');
   }catch{console.error('Multi-step settlement unconfirmed');}
 }
+const stopCollector=startUsageCollector('multistep',home);
+try{
 console.log('Multi-step Executor ready');
 while(!stopping){
   try{
@@ -64,3 +67,5 @@ while(!stopping){
   }catch{console.error('Multi-step claim or execution unconfirmed');}
   if(!stopping)await sleep(2000);
 }
+
+}finally{await stopCollector();}

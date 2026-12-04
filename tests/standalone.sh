@@ -230,6 +230,7 @@ dc exec -T tasks node gate-smoke.js settle "$drain_job"
 dc exec -T tasks node queue-control.js enable
 dc exec -T tasks node smoke.js --fresh-queue
 dc exec -T tasks node /app/tests/multi-step-smoke.js
+dc exec -T tasks node /app/tests/usage-smoke.js
 # Fresh agent invocations have separate persistent logs; failed attempts retain theirs.
 # Feedback: 5 metadata, 4 final. Chollometro: 8 metadata, 8 final
 # (success, two analysis rejections, four delivery rejections, ACK rejection).
