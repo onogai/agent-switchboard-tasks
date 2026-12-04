@@ -7,7 +7,7 @@ import {executeDefinition} from '../multi-step-execution.js';
 const request=JSON.parse(readFileSync(new URL('../../examples/markets-europe-test.json',import.meta.url),'utf8'));
 const report='<b>Global Markets</b>\n\nS&amp;P 500 <a href="https://example.com">source</a>';
 const expectedMarkdown='Global Markets\n\nS&P 500 [source](<https://example.com>)';
-test('Markets v2 reuses one report, converts before delivery and archives the confirmed message ID',async()=>{
+test('Markets v4 reuses one report, converts before delivery and archives the confirmed message ID',async()=>{
   assert.doesNotThrow(()=>validateDefinition(request.definition));
   for(const mode of ['publish','skip','invalid'] as const){
     const calls:{name:string,args:Record<string,unknown>}[]=[];
@@ -30,7 +30,7 @@ test('Markets v2 reuses one report, converts before delivery and archives the co
     assert.equal(sends.length,mode==='publish'?1:0);
     assert.equal(archives.length,mode==='publish'?1:0);
     if(mode==='publish'){
-      assert.equal(sends[0].args.text,'<b>[Multi-step · Europe test v2]</b>\n'+report);
+      assert.equal(sends[0].args.text,'<b>[Multi-step · Europe test v4]</b>\n'+report);
       assert.match(String(archives[0].args.content),/message_id: "137"/);
       assert(String(archives[0].args.content).endsWith(expectedMarkdown));
       assert(calls.indexOf(sends[0])<calls.indexOf(archives[0]));

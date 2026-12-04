@@ -80,6 +80,20 @@ Use the existing morning, US-open and preclose editions as baseline. Collect kno
 
 Agent steps may be triage -> analysis -> editor, or fewer steps if sufficient. Each gets the relevant data and can perform necessary additional allowed research. Focus on magnitude, catalysts, novelty and gaps, not a narrative of MCP calls. Preserve the existing business rules for 1D/1W moves and yields. Send to news only when warranted; archive the immutable edition report with confirmed delivery message ID and deterministic date/edition/path. No archive claiming delivery before confirmation.
 
+**Recorded result, 2026-12-03:** the operator accepted the one-off Markets v4 report as the prompt baseline. The exact executed Definition and input are retained in `examples/markets-europe-test.json` (version 0.4.0). One agent produces HTML; the Executor converts it to Markdown before delivery and archives after confirmed delivery. The profile supplies thematic priorities, and the prompt requests a single batch of selected articles, using Reuters headlines only. No recurring schedule is changed by this example.
+
+| Run | Input | Cached input | Output | Approximate cost (USD, assumed Luna rates) |
+|---|---:|---:|---:|---:|
+| Previous single-agent success | 111060 | 81280 | 2732 | 0.00516 |
+| Multi-step v1 | 99775 | 73856 | 2617 | 0.00464 |
+| Multi-step v2 | 185106 | 156672 | 1391 | 0.00511 |
+| Multi-step v3 | 188567 | 158976 | 1562 | 0.00533 |
+| Multi-step v4 | 149515 | 122752 | 1485 | 0.00465 |
+
+V4 production Job `f37ef5a2-13d4-4cec-b813-93dd0835d444`: all 13 steps completed, Telegram message 140, archive created, about 58 seconds. These are individual runs with varying market inputs and nondeterministic agent behavior, not a controlled benchmark; savings are not attributed causally to individual prompt edits. Rates are hypothetical $0.10/M uncached input, $0.01/M cached input, $0.50/M output. Native session logs confirmed 4 inference requests in v1 and 7 in v2. V3/v4 inference counts were not measured. Keep the accepted prompt unchanged for now.
+
+Remaining before recurring use: date/edition inputs and normal archive/deduplication behavior, evaluate data-source consistency (unavailable European index history and EUR/USD, differing Brent comparison bases, news-derived European levels). The isolated test archive is intentionally not the production history. No claim that all Stage 4 exit criteria are met.
+
 **Exit:** reader-oriented reports with accurate data and novelty checks; conditional delivery/archive; no duplicate edition delivery in the normal path; compare quality and token usage.
 
 ## Shared acceptance and release gates
