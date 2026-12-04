@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "rm -rf dist && tsc && cp file-artifact-hook.mjs dist/file-artifact-hook.mjs && cp tests/mcp-catalog.json dist/tests/mcp-catalog.json",
-    "test": "node --test dist/tests/*.test.js tests/file-artifact-hook.test.mjs"
+    "build": "rm -rf dist && tsc && cp tests/mcp-catalog.json dist/tests/mcp-catalog.json",
+    "test": "node --test dist/tests/*.test.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.26.0",

@@ -120,8 +120,7 @@
             "enabled_tools": [
               "rss_read_articles",
               "chollometro_get_deal"
-            ],
-            "session_mode": "fresh"
+            ]
           },
           "output": {
             "schema": {

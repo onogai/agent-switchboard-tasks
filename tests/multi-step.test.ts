@@ -51,11 +51,11 @@ test('normalization deduplicates JSON text and preserves extra content',()=>{
   assert.throws(()=>normalizeMcp({isError:true,content:[{type:'text',text:'secret'}]}),/MCP tool reported failure/);
 });
 
-test('agent configuration requires a fresh session, explicit tools and direct output schema',()=>{
+test('agent configuration requires explicit tools and direct output schema',()=>{
   const output={schema:{format:'json',document:{type:'object',properties:{text:{type:'string'}},required:['text'],additionalProperties:false}}};
   const agent={call:'switchboard.agent',with:{instructions:'Analyze',enabled_tools:[]},output};
   assert.doesNotThrow(()=>validateDefinition(def({a:agent})));
-  assert.throws(()=>validateDefinition(def({a:{...agent,with:{...agent.with,session_mode:'resume'}}})),/fresh/);
+  assert.throws(()=>validateDefinition(def({a:{...agent,with:{...agent.with,session_mode:'resume'}}})),/unsupported/);
   assert.throws(()=>validateDefinition(def({a:{...agent,with:{instructions:'Analyze'}}})),/allowlist/);
   assert.throws(()=>validateDefinition(def({a:{...agent,output:undefined}})),/schema/);
   assert.throws(()=>validateDefinition(def({a:{...agent,output:{...output,as:expr('.')}}})),/subsequent set/);

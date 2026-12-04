@@ -39,17 +39,15 @@ export function outputValidator(value:unknown,path:string){
 }
 export type AgentConfig={
   instructions:string;input?:unknown;enabled_tools:string[];
-  model?:string;reasoning_effort?:string;session_mode?:'fresh';file_artifacts?:boolean;
+  model?:string;reasoning_effort?:string;
 };
 function agentConfig(value:unknown,path:string):AgentConfig{
-  const args=fields(value,['instructions','input','enabled_tools','model','reasoning_effort','session_mode','file_artifacts'],path);
+  const args=fields(value,['instructions','input','enabled_tools','model','reasoning_effort'],path);
   if(typeof args.instructions!=='string'||!args.instructions.trim())reject(path+'.instructions','expected nonempty instructions');
   if(!Array.isArray(args.enabled_tools))reject(path+'.enabled_tools','expected explicit tool allowlist');
   try{buildCodexToolOverrides(args.enabled_tools);}catch{reject(path+'.enabled_tools','invalid or unsupported tool allowlist');}
   if(args.model!==undefined&&(typeof args.model!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(args.model)))reject(path+'.model','expected model identifier');
   if(args.reasoning_effort!==undefined&&(typeof args.reasoning_effort!=='string'||!['none','minimal','low','medium','high','xhigh'].includes(args.reasoning_effort)))reject(path+'.reasoning_effort','unsupported reasoning effort');
-  if(args.session_mode!==undefined&&args.session_mode!=='fresh')reject(path+'.session_mode','only fresh sessions are supported');
-  if(args.file_artifacts!==undefined&&typeof args.file_artifacts!=='boolean')reject(path+'.file_artifacts','expected boolean');
   if('input' in args)template(args.input,path+'.input');
   return args as AgentConfig;
 }

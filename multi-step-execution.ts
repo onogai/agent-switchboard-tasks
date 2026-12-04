@@ -1,5 +1,5 @@
 import {loadJq} from 'jq-wasm';
-import {convertHtml} from './file-artifact-hook.mjs';
+import {convertHtml} from './html-conversion.js';
 import {isDeepStrictEqual} from 'node:util';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
