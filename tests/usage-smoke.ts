@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {PgBoss} from 'pg-boss';
 import {databaseConfig} from '../db-config.js';
 const secret=(name:string)=>readFileSync(process.env[name]!,'utf8').trim();
@@ -30,12 +32,21 @@ assert.deepEqual(await query('multi-step-worker',multi,scope),[]);
 const resumed={...execution,execution_id:job+'/1',attempt:1,finished_at:new Date().toISOString()};
 assert.equal((await post('worker','execution',legacy,resumed)).status,200);
 assert.deepEqual(await query('worker',legacy,scope),[{thread_id:thread,created_at:now}]);
+const client=new Client({name:'usage-smoke',version:'1'});
+await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:8776/mcp'),{requestInit:{headers:{Authorization:'Bearer '+mcp}}}));
+try{
+  const result=await client.callTool({name:'get_usage_observations',arguments:{endpoint:'threads',worker_id:scope.worker_id,account_id:scope.account_id,limit:1}});
+  assert(!result.isError);
+  const content=result.content as {type:string;text:string}[];
+  const page=JSON.parse(content[0].text);
+  assert.deepEqual(page,{observations:[{worker_kind:'legacy',payload:observation}],next_offset:null});
+}finally{await client.close();}
 const boss=new PgBoss({...databaseConfig(),schedule:false,supervise:false,migrate:false});
 await boss.start();
 try{
   const db=boss.getDb();
   const e=await db.executeSql('SELECT payload FROM usage_analytics.executions WHERE job_id=$1',[job]);
-  assert.equal(e.rows.length,2);assert(e.rows.some(r=>JSON.stringify(r.payload)===JSON.stringify(execution)||r.payload.execution_id===execution.execution_id));
+  assert.equal(e.rows.length,2);assert.deepEqual(e.rows.find(r=>r.payload.execution_id===execution.execution_id)?.payload,execution);assert.deepEqual(e.rows.find(r=>r.payload.execution_id===resumed.execution_id)?.payload,resumed);
   const o=await db.executeSql('SELECT payload FROM usage_analytics.observations WHERE observation_id=$1',[observation.observation_id]);
   assert.equal(o.rows.length,1);assert.deepEqual(o.rows[0].payload,observation);
   const q=await db.executeSql('SELECT id FROM pgboss.job WHERE id=$1',[job]);assert.equal(q.rows.length,0);

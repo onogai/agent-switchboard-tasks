@@ -39,7 +39,7 @@ try{
   await boss.createQueue(multiStepQueue,{retryLimit:0,heartbeatSeconds:600,expireInSeconds:3600,retentionSeconds:86400,deleteAfterSeconds:604800});
 }catch(error){fatal(error);}
 const usage=usageStorage(boss.getDb());
-try{await usage.init();}catch(error){fatal(error);}
+try{await usage.init();}catch(error){console.error('Usage schema initialization failed:',safeError(error));}
 let lastBlock:string|null=null;
 const requireClaim=()=>{
   const reason=queueBlock();
