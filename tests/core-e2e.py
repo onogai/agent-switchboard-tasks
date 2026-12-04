@@ -56,6 +56,8 @@ class TasksE2E(harness.RealPostgresRegistryTests):
         root = self.checkout/"addons"/name
         marker = root/"state"/"stepcodexhome"/"fixture-marker"
         marker.write_text("preserved")
+        retired = root/"state"/"secrets"/"workertoken"
+        retired_value = retired.read_bytes()
         old_worker = self.service(name, "tasksworker")
         self.revision("HEAD")
         cmd = ("python3", "-B", str(ROOT/"scripts/contract-tasks-services.py"), name)
@@ -64,6 +66,9 @@ class TasksE2E(harness.RealPostgresRegistryTests):
         self.run_command(*cmd, "--apply", cwd=self.checkout, env=self.env)
         self.assertEqual(self.identity(name), before)
         self.assertEqual(marker.read_text(), "preserved")
+        self.assertEqual(retired.read_bytes(), retired_value)
+        self.assertNotIn("SWITCHBOARD_ADDON_SECRET_WORKERTOKEN=", (root/"config.env").read_text())
+        self.assertEqual(set(json.loads((root/"installation.json").read_text())["secret_files"]), {"mcptoken", "multisteptoken"})
         self.assertFalse(self.docker("ps", "-aq", "--filter", "label=com.docker.compose.project=switchboard-addon-"+name,
                                      "--filter", "label=com.docker.compose.service=tasksworker"))
         self.service(name, "tasksstepworker")

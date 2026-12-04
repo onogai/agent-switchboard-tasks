@@ -115,7 +115,7 @@ const post=(path:string,token:string,data:object={})=>fetch('http://127.0.0.1:87
 try{
   const catalog=JSON.parse(readFileSync(new URL('./mcp-catalog.json',import.meta.url),'utf8'));
   const listed=await c.listTools();
-  assert.deepEqual(listed.tools.map(t=>t.name).sort(),catalog.map((t:{name:string})=>t.name).sort());
+  assert.deepEqual(listed.tools,catalog);
   console.log('PASS single Task MCP catalog');
   assert.equal((await post('/worker/claim',queueToken)).status,401);
   assert.equal((await post('/multi-step-worker/claim',workerToken)).status,404);
