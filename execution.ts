@@ -3,7 +3,7 @@ import {convertHtml} from './html-conversion.js';
 import {isDeepStrictEqual} from 'node:util';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import {expression,object,validateDefinition,outputValidator,StepError,type JsonObject,type AgentConfig} from './multi-step-definition.js';
+import {expression,object,validateDefinition,outputValidator,StepError,type JsonObject,type AgentConfig} from './definition.js';
 
 let engine:ReturnType<typeof loadJq>|undefined;
 const maxBytes=512*1024;

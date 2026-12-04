@@ -2,8 +2,8 @@ import {startUsageCollector} from './usage-collector.js';
 import {readFileSync} from 'node:fs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {requiredEnv,parseResponse,type ClaimedJob,type Payload} from './contracts.js';
-import {executeDefinition,privateMcp} from './multi-step-execution.js';
-import {DefinitionError,StepError} from './multi-step-definition.js';
+import {executeDefinition,privateMcp} from './execution.js';
+import {DefinitionError,StepError} from './definition.js';
 import {runAgent} from './runner.js';
 
 const token=readFileSync(requiredEnv('WORKER_TOKEN_FILE'),'utf8').trim();

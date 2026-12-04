@@ -109,7 +109,7 @@ async function wait(id:string,state:string){
     if(job&&['completed','failed','cancelled'].includes(job.state))throw Error('Unexpected Multi-step Job state '+job.state);
     await sleep(500);
   }
-  throw Error('Multi-step Job did not settle');
+  throw Error('Job did not settle');
 }
 const post=(path:string,token:string,data:object={})=>fetch('http://127.0.0.1:8776'+path,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(data)});
 try{

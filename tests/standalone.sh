@@ -200,7 +200,7 @@ assert.equal((await post("/worker/heartbeat",w,{})).status,400);
 dc exec -T tasksstepworker sh -ec 'test ! -e /run/secrets/pgpassword; test ! -e /run/secrets/mcptoken; test ! -e /run/secrets/workertoken; test -r /run/secrets/multisteptoken; test -r /run/secrets/coretoken; test -d /codex; test -d /artifacts'
 dc exec -T tasks sh -ec 'test ! -e /codex; test -d /codex-sessions; test -d /codex-archived-sessions; test -d /artifacts; ! touch /artifacts/read-only-probe 2>/dev/null; ! touch /codex-sessions/read-only-probe 2>/dev/null'
 echo 'PASS dedicated Worker credential and isolated secret mounts'
-dc exec -T tasks node /app/tests/multi-step-smoke.js
+dc exec -T tasks node /app/tests/task-smoke.js
 dc exec -T tasks node /app/tests/usage-smoke.js
 test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name metadata.json | wc -l)" -eq 13
 test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name final.json | wc -l)" -eq 12

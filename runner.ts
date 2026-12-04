@@ -4,8 +4,8 @@ import {mkdirSync,writeFileSync,readFileSync,appendFileSync,statSync} from 'node
 import {join} from 'node:path';
 import {buildCodexToolOverrides,preflightNativeAppPolicy} from './codex-tool-overrides.js';
 import {errorCode,eventSchema} from './contracts.js';
-import {StepError,outputValidator} from './multi-step-definition.js';
-import type {AgentRequest,AgentResult} from './multi-step-execution.js';
+import {StepError,outputValidator} from './definition.js';
+import type {AgentRequest,AgentResult} from './execution.js';
 
 type RunOptions={jobId:string;taskId?:string|null;attempt:number;deadline:number;signal:AbortSignal;home:string;artifacts:string;binary:string};
 // One invocation, one artifact directory. No sessions are resumed.

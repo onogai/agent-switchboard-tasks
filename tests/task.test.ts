@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateDefinition} from '../multi-step-definition.js';
-import {executeDefinition,normalizeMcp} from '../multi-step-execution.js';
+import {validateDefinition} from '../definition.js';
+import {executeDefinition,normalizeMcp} from '../execution.js';
 
 const def=(...steps:object[])=>({document:{dsl:'1.0.3',namespace:'switchboard',name:'test',version:'1.0.0'},do:steps});
 const expr=(s:string)=>'${ '+s+' }';

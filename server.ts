@@ -10,7 +10,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 import {databaseConfig,safeError,QueueError} from './db-config.js';
 import {artifactShape,getJobArtifact} from './job-artifacts.js';
-import {validateDefinition,DefinitionError} from './multi-step-definition.js';
+import {validateDefinition,DefinitionError} from './definition.js';
 import {executionBlock} from './runtime-gate.js';
 
 function secret(name:string) {
