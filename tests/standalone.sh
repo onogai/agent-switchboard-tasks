@@ -208,6 +208,24 @@ test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name metadata.json | wc -
 test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name final.json | wc -l)" -eq 12
 dc exec -T tasks node executor-control.js pause
 dc exec -T tasks node /app/tests/operator-smoke.js seed
+# Reconstruct the previous release's exact storage layout while stopped.
+# No production database is involved: this is the random disposable fixture.
+dc stop tasks
+docker exec -u postgres "$db" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d "$SWITCHBOARD_POSTGRES_DB" -c "
+  SET ROLE $SWITCHBOARD_POSTGRES_USER;
+  BEGIN;
+  CREATE TABLE tasks_admin.paused_tasks (
+    task_id text PRIMARY KEY, cron text NOT NULL, timezone text, data jsonb, options jsonb,
+    created_on timestamptz NOT NULL, updated_on timestamptz NOT NULL,
+    paused_at timestamptz NOT NULL DEFAULT now());
+  INSERT INTO tasks_admin.paused_tasks
+    SELECT task_id,cron,timezone,data,options,'2026-01-01T00:00:00Z'::timestamptz,
+      '2026-01-02T00:00:00Z'::timestamptz,'2026-01-03T00:00:00Z'::timestamptz
+    FROM tasks_admin.tasks WHERE paused_at IS NOT NULL;
+  DROP TABLE tasks_admin.tasks;
+  COMMIT;"
+dc start tasks
+wait_queue
 dc restart tasks
 wait_queue
 dc exec -T tasks node /app/tests/operator-smoke.js verify

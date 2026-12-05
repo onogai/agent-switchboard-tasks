@@ -11,7 +11,7 @@ import { z } from 'zod';
 import {databaseConfig,safeError,QueueError} from './db-config.js';
 import {artifactShape,getJobArtifact} from './job-artifacts.js';
 import {validateDefinition,DefinitionError} from './definition.js';
-import {scheduleControl,taskQueue} from './schedule-control.js';
+import {taskControl,taskQueue} from './task-control.js';
 import {jobListShape,listJobs,getJob} from './job-query.js';
 import {operatorApi} from './operator-api.js';
 import {claimBlockReason} from './claim-gate.js';
@@ -34,7 +34,7 @@ try{
   await boss.start();
   await boss.createQueue(queue,{retryLimit:0,heartbeatSeconds:600,expireInSeconds:3600,retentionSeconds:86400,deleteAfterSeconds:604800});
 }catch(error){fatal(error);}
-const schedules=scheduleControl(boss);
+const schedules=taskControl(boss);
 try{await schedules.init();}catch(error){fatal(error);}
 const usage=usageStorage(boss.getDb());
 try{await usage.init();}catch(error){console.error('Usage schema initialization failed:',safeError(error));}

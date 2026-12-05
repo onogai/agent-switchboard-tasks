@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import type {PgBoss} from 'pg-boss';
-import {taskQueue} from './schedule-control.js';
+import {taskQueue} from './task-control.js';
 export const jobListShape={
     task_id:z.string().optional(),
     state:z.enum(['created','retry','active','completed','cancelled','failed']).optional(),

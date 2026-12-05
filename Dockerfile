@@ -11,7 +11,7 @@ FROM node:22.16.0-bookworm-slim AS runtime-base
 WORKDIR /app
 COPY --chmod=0644 package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY --from=build --chmod=0644 /src/dist/server.js /src/dist/usage-storage.js /src/dist/job-artifacts.js /src/dist/contracts.js /src/dist/db-config.js /src/dist/claim-gate.js /src/dist/definition.js /src/dist/codex-tool-overrides.js /src/dist/executor-control.js /src/dist/schedule-control.js /src/dist/job-query.js /src/dist/operator-api.js ./
+COPY --from=build --chmod=0644 /src/dist/server.js /src/dist/usage-storage.js /src/dist/job-artifacts.js /src/dist/contracts.js /src/dist/db-config.js /src/dist/claim-gate.js /src/dist/definition.js /src/dist/codex-tool-overrides.js /src/dist/executor-control.js /src/dist/task-control.js /src/dist/job-query.js /src/dist/operator-api.js ./
 COPY --chmod=0644 ui/ /app/ui/
 RUN chmod 0755 /app /app/ui
 USER 10001:10001
