@@ -4,7 +4,7 @@ import {z} from 'zod';
 import type {PgBoss} from 'pg-boss';
 import {jobListShape,listJobs,countJobs,getJob} from './job-query.js';
 import {claimBlockReason} from './claim-gate.js';
-import {scheduleControl,taskQueue} from './schedule-control.js';
+import {taskControl,taskQueue} from './task-control.js';
 import {QueueError,safeError} from './db-config.js';
 import {getJobArtifact,artifactShape} from './job-artifacts.js';
 
@@ -19,7 +19,7 @@ const metrics=`count(*)::int AS executions,count(DISTINCT job_id)::int AS jobs,
   sum(${tokens('cached_input_tokens')}) AS cached_input_tokens,
   sum(${tokens('output_tokens')}) AS output_tokens,
   round(avg(extract(epoch from (finished_at-(payload->>'started_at')::timestamptz))),2) AS avg_seconds`;
-export function operatorApi(boss:PgBoss,schedules:ReturnType<typeof scheduleControl>){
+export function operatorApi(boss:PgBoss,schedules:ReturnType<typeof taskControl>){
   const router=express.Router();
   const db=boss.getDb();
   function route<S extends z.ZodRawShape>(method:'get'|'post',path:string,shape:S,fn:(a:z.infer<z.ZodObject<S>>)=>Promise<unknown>){

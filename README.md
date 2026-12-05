@@ -18,6 +18,14 @@ Core's existing `_task_id` correlation contract and jq `$job_id` binding remain 
 
 Update an existing single-runtime installation using `./switchboard addon update tasks`. The managed installer provisions the panel credential and discovers the UI. Review new MCP contracts and grants in Manager. Older pre-consolidation installations must first upgrade to the previously accepted single-runtime revision `5462ed3d826cede9a4275a44bcde1aec5c70e701` using its archived instructions; the one-time migration is no longer part of this release. Historical state is not rewritten.
 
+Task configurations live in `tasks_admin.tasks`. pg-boss schedules are execution
+projections, not authoritative Task records. On first startup, an atomic migration
+imports active schedules and legacy paused Tasks, preserves existing schedule
+cursors and timestamps, and removes `tasks_admin.paused_tasks`. The current
+MCP/Manager contract and cron behavior are unchanged. Use the normal managed
+update with the old Tasks service stopped; keep the usual VM snapshot for rollback
+to older code. Jobs, artifacts and usage history are not rewritten.
+
 Use `node executor-control.js status|pause|resume` inside the Tasks service. This controls claims only, not scheduling or active attempt settlement.
 
 ## Tests

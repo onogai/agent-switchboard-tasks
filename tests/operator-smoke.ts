@@ -43,10 +43,35 @@ try{
     assert.equal(await boss.getSchedule('tasks3',task_id),null);
     const data=await api('tasks');assert.equal(data.claim_block_reason,'Operator pause');
     assert.equal(data.tasks.find((t:{task_id:string})=>t.task_id===task_id).next,null);
+    const activeId=task_id+'-active';
+    const active=(await call('upsert_task',{...args,task_id:activeId,input:{fixture:'active'}})).task;
+    const schedule=await boss.getSchedule('tasks3',activeId);
+    assert(schedule);assert.deepEqual(schedule.data,active.data);
+    const preMigration=await call('run_task',identity);
+    assert.equal((await boss.getJobById('tasks3',preMigration.job_id))?.state,'created');
     console.log('PASS operator auth, panel assets, pause and paused upsert');
   }else if(process.argv[2]==='verify'){
     const saved=(await get()).task;assert(saved.paused);assert.equal(saved.data.input.fixture,'edited');
-    const resumed=(await action('resume')).task;assert(!resumed.paused);assert.equal(resumed.options.missed,'once');assert.deepEqual(resumed.data,saved.data);
+    const activeId=task_id+'-active';
+    const active=(await call('get_task',{task_id:activeId})).task;
+    assert(!active.paused);assert.equal(active.data.input.fixture,'active');
+    assert.equal(active.options.priority,7);
+    const activeSchedule=await boss.getSchedule('tasks3',activeId);
+    assert(activeSchedule);assert.deepEqual(active.data,activeSchedule.data);
+    assert.deepEqual(active.options,activeSchedule.options);
+    assert.equal(active.createdOn,activeSchedule.createdOn.toISOString());
+    assert.equal(active.updatedOn,activeSchedule.updatedOn.toISOString());
+    assert.equal(await boss.getSchedule('tasks3',task_id),null);
+    const {rows:[state]}=await boss.getDb().executeSql(
+      "SELECT to_regclass('tasks_admin.paused_tasks') IS NULL AS migrated, count(*)::int AS count FROM tasks_admin.tasks WHERE task_id IN ($1,$2)",[task_id,activeId]);
+    assert(state.migrated);assert.equal(state.count,2);
+    assert.equal(saved.createdOn,'2026-01-01T00:00:00.000Z');
+    assert.equal(saved.updatedOn,'2026-01-02T00:00:00.000Z');
+    assert.equal(saved.pausedAt,'2026-01-03T00:00:00.000Z');
+    const before=(await jobs()).jobs;
+    assert.equal(before.length,1);assert.equal(before[0].state,'created');
+    assert.equal((await api('job?job_id='+before[0].job_id)).job.data.task_id,task_id);
+    const resumed=(await action('resume')).task;assert(!resumed.paused);assert.equal(resumed.options.missed,'once');assert.deepEqual(resumed.data,saved.data);assert.equal(resumed.createdOn,saved.createdOn);
     await call('set_task_paused',{task_id,paused:true});
     const manual=await action('run'),second=await call('run_task',identity);
     try{
@@ -65,7 +90,7 @@ try{
       assert.equal((await raw('/internal/ui/api/usage?timezone=not-a-zone',admin)).status,409);
       assert.equal((await get()).task.paused,true);
     }finally{
-      await boss.cancel('tasks3',manual.job_id);await boss.cancel('tasks3',second.job_id);await action('delete');
+      await boss.cancel('tasks3',manual.job_id);await boss.cancel('tasks3',second.job_id);await boss.cancel('tasks3',before[0].job_id);await action('delete');await call('delete_task',{task_id:activeId});
     }
     assert.equal((await get()).task,null);
     console.log('PASS persistent pause, manual jobs, latest job, pagination and usage');
