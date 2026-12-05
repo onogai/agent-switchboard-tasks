@@ -81,7 +81,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {buildCodexToolOverrides,preflightNativeAppPolicy} from '/app/codex-tool-overrides.js';
+import {buildCodexToolOverrides,preflightNativeAppPolicy,switchboardMcpRuntime} from '/app/codex-tool-overrides.js';
 const home=mkdtempSync('/codex/apps-policy-');
 const config=join(home,'config.toml');
 // Provide a syntactically valid, disabled transport; the probe never invokes it.
@@ -90,6 +90,20 @@ const app='connector_947e0d954944416db111db556030eea6';
 const probe=()=>preflightNativeAppPolicy({binary:'codex',home,cwd:home,deadline:Date.now()+20000,
   signal:new AbortController().signal,overrides:buildCodexToolOverrides(['codex_apps.google_calendar.search_events'])});
 try{
+  // Exercise the real pinned CLI parser with a completely fresh Codex home.
+  const token='dummy-ci-only-bearer-token-not-production';
+  const runtime=switchboardMcpRuntime(['fixture_read'],'http://mcp:8767/mcp',token);
+  const result=spawnSync('codex',[...runtime.overrides,'mcp','get','switchboard','--json'],{
+    cwd:home,env:{PATH:process.env.PATH,HOME:'/tmp',CODEX_HOME:home,...runtime.env},
+    encoding:'utf8',timeout:15000,maxBuffer:65536
+  });
+  assert.equal(result.status,0,'Pinned Codex must accept the managed MCP configuration');
+  assert(!result.stdout.includes(token)&&!result.stderr.includes(token),'Codex disclosed the fixture credential');
+  const resolved=JSON.parse(result.stdout);
+  const serialized=JSON.stringify(resolved);
+  assert(serialized.includes('http://mcp:8767/mcp'));
+  assert(serialized.includes('SWITCHBOARD_MCP_TOKEN'));
+  console.log('PASS pinned Codex resolves managed local Bearer MCP without persistent config');
   writeConfig('[features]\napps=false\n');
   try{await probe();}catch(error){
     // Fixture has no credentials; show startup diagnostics only in this test.
@@ -134,6 +148,16 @@ codex sandbox --permission-profile :read-only --include-managed-config --cd /art
   if cat /run/secrets/coretoken >/dev/null 2>&1; then exit 1; fi
 '
 echo 'PASS real Codex sandbox denies private credential reads'
+# A token-bearing process outside the nested sandbox must not expose its
+# environment through procfs. Use only a disposable fixture, never real auth.
+SWITCHBOARD_MCP_TOKEN=disposable-procfs-probe-not-production sleep 60 &
+probe_pid=$!
+trap 'kill "$probe_pid" 2>/dev/null || true' EXIT
+grep -aFq 'SWITCHBOARD_MCP_TOKEN=disposable-procfs-probe-not-production' "/proc/$probe_pid/environ"
+codex sandbox --permission-profile :read-only --include-managed-config --cd /artifacts/workspace -- /bin/sh -ec '
+  if grep -aFq "SWITCHBOARD_MCP_TOKEN=disposable-procfs-probe-not-production" "/proc/$1/environ" 2>/dev/null; then exit 1; fi
+' sh "$probe_pid"
+echo 'PASS real Codex sandbox cannot read token-bearing outer process environment'
 SH
 docker image rm "$step_image" >/dev/null
 echo 'PASS compiled production images exclude test and development files' 
@@ -204,6 +228,9 @@ dc exec -T tasks sh -ec 'test ! -e /codex; test -d /codex-sessions; test -d /cod
 echo 'PASS dedicated Worker credential and isolated secret mounts'
 dc exec -T tasks node /app/tests/task-smoke.js
 dc exec -T tasks node /app/tests/usage-smoke.js
+if grep -R -Fq -f "$SWITCHBOARD_ADDON_STATE/secrets/coretoken" "$SWITCHBOARD_ADDON_STATE/stepartifacts"; then
+  echo "Core credential leaked into job artifacts"; exit 1
+fi
 test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name metadata.json | wc -l)" -eq 13
 test "$(find "$SWITCHBOARD_ADDON_STATE/stepartifacts" -name final.json | wc -l)" -eq 12
 dc exec -T tasks node executor-control.js pause

@@ -37,6 +37,32 @@ export function buildCodexToolOverrides(enabledTools:unknown):string[] {
   return args;
 }
 
+// The operator owns this transport; a Job can only select approved tool names.
+// No token is written to config, argv, prompts, or persistent Codex home.
+export function switchboardMcpRuntime(enabledTools:readonly string[],url:string,token:string):{
+  overrides:string[]; env:Record<string,string>
+}{
+  if(!enabledTools.some(t=>!t.startsWith(appPrefix)))
+    return {overrides:['-c','mcp_servers.switchboard.enabled=false'],env:{}};
+  const endpoint=new URL(url);
+  if(!['http:','https:'].includes(endpoint.protocol)||endpoint.username||endpoint.password||endpoint.hash||token.length<32)
+    throw Error('Invalid managed Switchboard MCP connection');
+  return {
+    overrides:[
+      '-c','mcp_servers.switchboard.enabled=true',
+      '-c','mcp_servers.switchboard.required=true',
+      '-c','mcp_servers.switchboard.url='+JSON.stringify(url),
+      '-c','mcp_servers.switchboard.bearer_token_env_var="SWITCHBOARD_MCP_TOKEN"',
+      '-c','mcp_servers.switchboard.http_headers={"X-Switchboard-Tool-Mode"="direct"}',
+      // Preserve operator exclusions, but do not inherit arbitrary parent env
+      // into model-reachable shell commands. Apply default secret filtering too.
+      '-c','shell_environment_policy.inherit="core"',
+      '-c','shell_environment_policy.ignore_default_excludes=false',
+    ],
+    env:{SWITCHBOARD_MCP_TOKEN:token},
+  };
+}
+
 type Obj=Record<string,unknown>;
 function object(value:unknown):Obj {
   if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Invalid Codex Apps configuration response');
@@ -76,17 +102,17 @@ export function verifyNativeAppPolicy(config:unknown,overrides:readonly string[]
   if(!Object.hasOwn(apps,calendarApp))throw Error('Calendar missing from effective Codex policy');
 }
 
-type PolicyProbe={binary:string,home:string,cwd:string,deadline:number,signal:AbortSignal,overrides:readonly string[]};
+type PolicyProbe={binary:string,home:string,cwd:string,deadline:number,signal:AbortSignal,overrides:readonly string[];mcpEnv?:Record<string,string>};
 
 // No model turn, credential read, or configuration write. Use Codex's own
 // resolver with the exact same cwd and overrides as the upcoming invocation.
-export async function preflightNativeAppPolicy({binary,home,cwd,deadline,signal,overrides}:PolicyProbe):Promise<void>{
+export async function preflightNativeAppPolicy({binary,home,cwd,deadline,signal,overrides,mcpEnv}:PolicyProbe):Promise<void>{
   if(!overrides.includes('features.apps=true'))return;
   const timeoutMs=Math.min(15000,deadline-Date.now());
   if(signal.aborted||timeoutMs<=0)throw Error('Cancelled before native Apps policy check');
   await new Promise<void>((resolve,reject)=>{
     const child=spawn(binary,[...overrides,'app-server'],{
-      cwd,env:{PATH:process.env.PATH,HOME:process.env.HOME,CODEX_HOME:home,LANG:'C.UTF-8'},
+      cwd,env:{PATH:process.env.PATH,HOME:process.env.HOME,CODEX_HOME:home,LANG:'C.UTF-8',...mcpEnv},
       stdio:['pipe','pipe','pipe'],detached:true
     });
     let done=false,verified=false,failure:Error|undefined,buffer='',bytes=0,initialized=false;
