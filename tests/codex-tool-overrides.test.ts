@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {buildCodexToolOverrides,verifyNativeAppPolicy} from '../codex-tool-overrides.js';
+import {buildCodexToolOverrides,verifyNativeAppPolicy,switchboardMcpRuntime} from '../codex-tool-overrides.js';
 
 const app='apps.connector_947e0d954944416db111db556030eea6';
 test('MCP-only agent steps disable native apps',()=>{
@@ -59,4 +59,22 @@ test('missing or unsafe effective policy fails closed',()=>{
     {...effective(),apps:{...effective().apps,[calendarId]:{...effective().apps[calendarId],default_tools_enabled:true}}},
     {...effective(),apps:{...effective().apps,[calendarId]:{...effective().apps[calendarId],tools:{}}}}
   ])assert.throws(()=>verifyNativeAppPolicy(config,buildCodexToolOverrides([search])));
+});
+
+test('managed Switchboard MCP uses local Bearer auth without putting the secret in arguments',()=>{
+  const token='fixture-secret-'.repeat(4);
+  const {overrides,env}=switchboardMcpRuntime(['rss_get_headlines'],'http://mcp:8767/mcp',token);
+  assert.deepEqual(env,{SWITCHBOARD_MCP_TOKEN:token});
+  assert.ok(overrides.includes('mcp_servers.switchboard.url="http://mcp:8767/mcp"'));
+  assert.ok(overrides.includes('mcp_servers.switchboard.bearer_token_env_var="SWITCHBOARD_MCP_TOKEN"'));
+  assert.ok(overrides.includes('mcp_servers.switchboard.http_headers={"X-Switchboard-Tool-Mode"="direct"}'));
+  assert.ok(overrides.includes('mcp_servers.switchboard.required=true'));
+  assert.ok(overrides.includes('shell_environment_policy.inherit="core"'));
+  assert.ok(overrides.includes('shell_environment_policy.ignore_default_excludes=false'));
+  assert.ok(!JSON.stringify(overrides).includes(token));
+  for(const tools of [[],['codex_apps.google_calendar.search_events']])
+    assert.deepEqual(switchboardMcpRuntime(tools,'http://mcp:8767/mcp',token),
+      {overrides:['-c','mcp_servers.switchboard.enabled=false'],env:{}});
+  assert.throws(()=>switchboardMcpRuntime(['rss_get_headlines'],'http://mcp:8767/mcp','short'));
+  assert.throws(()=>switchboardMcpRuntime(['rss_get_headlines'],'http://user:pass@mcp:8767/mcp',token));
 });

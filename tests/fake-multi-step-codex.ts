@@ -6,6 +6,19 @@ const args=process.argv.slice(2);
 assert(args.includes('exec'));
 assert(!args.includes('resume'));
 assert(!process.env.CORE_MCP_TOKEN_FILE);
+if(args.includes('mcp_servers.switchboard.enabled=false')){
+  assert(!process.env.SWITCHBOARD_MCP_TOKEN);
+}else{
+  const token='disposable-fixture-core-token-not-production';
+  assert.equal(process.env.SWITCHBOARD_MCP_TOKEN,token);
+  assert(!args.some(arg=>arg.includes(token)));
+  assert(args.includes('mcp_servers.switchboard.bearer_token_env_var="SWITCHBOARD_MCP_TOKEN"'));
+  assert(args.includes('mcp_servers.switchboard.required=true'));
+  assert(args.includes('mcp_servers.switchboard.http_headers={"X-Switchboard-Tool-Mode"="direct"}'));
+  assert(args.some(arg=>/^mcp_servers\.switchboard\.url="http:\/\/addon-tasks-ci-[a-f0-9]+:8769\/mcp"$/.test(arg)));
+  assert(args.includes('shell_environment_policy.inherit="core"'));
+  assert(args.includes('shell_environment_policy.ignore_default_excludes=false'));
+}
 const prompt=readFileSync(0,'utf8');
 const delimiter='\n\nInput JSON:\n';
 const start=prompt.lastIndexOf(delimiter);
