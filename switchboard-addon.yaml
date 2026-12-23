@@ -1,0 +1,10 @@
+id: tasks
+name: Tasks
+icon: assets/icon.svg
+mcp_auth: bearer
+mcp_port: 8776
+mcp_path: /mcp
+ui_auth: bearer
+ui_port: 8776
+ui_path: /internal/ui
+requires_core_mcp: true

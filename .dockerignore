@@ -1,0 +1,15 @@
+.git
+node_modules
+.env
+state
+test-state
+codexhome
+artifacts
+**/auth.json
+**/.credentials.json
+
+dist/
+
+switchboard_shared/
+
+runtime-dist/

@@ -1,0 +1,145 @@
+name: Tasks CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: npm ci --include=dev --no-audit --no-fund
+      - name: Strict typecheck, deterministic build, compiled unit tests
+        run: |
+          set -euo pipefail
+          npm run check
+          npm run build
+          find dist -type f -print0 | sort -z | xargs -0 sha256sum > /tmp/tasks-build.sha256
+          npm run build
+          sha256sum -c /tmp/tasks-build.sha256
+          node tests/runtime-packaging.mjs
+          npm test | tee /tmp/tasks-unit.log
+          grep -Eq '^# pass ([89]|[1-9][0-9]+)$' /tmp/tasks-unit.log
+          grep -q '^# fail 0$' /tmp/tasks-unit.log
+          grep -q '^# skipped 0$' /tmp/tasks-unit.log
+          bash -n tests/standalone.sh && bash -n tests/run-vm-suite.sh
+          for file in ui/*.js; do node --check "$file"; done
+          bash -n prepare_host.sh && bash -n postgres/init.sh && bash -n postgres/entrypoint.sh && bash -n postgres/health.sh
+          python3 -B -m unittest discover -s tests -p 'test_deployment.py' -v
+      - name: Pinned Codex Lean wire capture (disposable local provider)
+        run: |
+          set -euo pipefail
+          npm install --global --no-audit --no-fund @openai/codex@0.172.0
+          sudo install -D -m 0444 sandbox/lean-instructions.md /etc/codex/lean-instructions.md
+          sudo install -D -m 0444 sandbox/multi-step-requirements.toml /etc/codex/requirements.toml
+          node tests/lean-runtime-capture.mjs
+      - name: Focused Usage / PostgreSQL smoke (disposable runner database)
+        run: |
+          set -euo pipefail
+          sudo systemctl start postgresql
+          sudo mkdir -p /run/secrets /runtime
+          sudo chown "$(id -u):$(id -g)" /runtime
+          password="$(openssl rand -hex 32)"
+          printf '%s\n' "$password" | sudo tee /run/secrets/pgpassword >/dev/null
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE tasks LOGIN PASSWORD '$password'"
+          sudo -u postgres createdb -O tasks tasks
+          for name in mcptoken admintoken multisteptoken; do
+            openssl rand -hex 32 | sudo tee "/run/secrets/$name" >/dev/null
+          done
+          export PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=tasks PGUSER=tasks PGPASSWORD_FILE=/run/secrets/pgpassword
+          export MCP_TOKEN_FILE=/run/secrets/mcptoken ADMIN_TOKEN_FILE=/run/secrets/admintoken EXECUTOR_TOKEN_FILE=/run/secrets/multisteptoken
+          cp -r ui dist/ui
+          node dist/server.js > /tmp/tasks-usage-server.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; wait "$server" || true; cat /tmp/tasks-usage-server.log' EXIT
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8776/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8776/health
+          node dist/tests/usage-smoke.js
+          node dist/tests/operator-smoke.js fence
+          node dist/executor-control.js pause
+          node dist/tests/operator-smoke.js seed
+          kill "$server"; wait "$server"
+          node dist/server.js >> /tmp/tasks-usage-server.log 2>&1 &
+          server=$!
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8776/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          node dist/tests/operator-smoke.js verify
+          node dist/executor-control.js resume
+          node dist/tests/usage-analytics-smoke.js
+          kill "$server"; wait "$server"
+          node dist/tests/usage-analytics-smoke.js break-init
+          node dist/server.js >> /tmp/tasks-usage-server.log 2>&1 &
+          server=$!
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8776/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          node dist/tests/usage-analytics-smoke.js check-init-failure
+      - name: Focused frontend usage helpers
+        run: node --test dist/tests/usage-ui.test.js
+  # Native Docker standalone and integrated acceptance use the Core repository's
+  # dedicated Lima runner, pinned to this package's selected revision.
+  packaging:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and inspect production runtime images
+        run: |
+          set -euo pipefail
+          docker build --target runtime -t tasks-api-ci .
+          docker build --target runtime -f Dockerfile.runner -t tasks-executor-ci .
+          docker run --rm --entrypoint sh tasks-api-ci -ec 'test "$(id -u)" = 10001; test -f server.js; test -f executor-control.js; test ! -e executor.js; test ! -e src/connections/connection-auth.js; test ! -e tests; test ! -e node_modules/typescript; node --check server.js'
+          docker run --rm --entrypoint sh tasks-executor-ci -ec 'test "$(id -u)" = 10001; test -f executor.js; test -f connection-maintenance.js; test -f src/execution/reference-compaction.js; test ! -e server.js; test ! -e src/api/operator-api.js; test ! -e tests; test ! -e node_modules/typescript; node --check executor.js'
+  lockfile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - name: Require committed lock and clean installs
+        run: |
+          git ls-files --error-unmatch package-lock.json
+          npm ci --include=dev --no-audit --no-fund
+          npm ci --omit=dev --no-audit --no-fund
+          test ! -d node_modules/typescript
+          git diff --exit-code -- package-lock.json
+  ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - name: Tasks UI browser smoke (fixture, light and dark)
+        run: |
+          npm install --no-save --package-lock=false --no-audit --no-fund playwright@1.58.2
+          npx playwright install --with-deps chromium
+          node tests/ui-polish-smoke.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tasks-ui-screenshots
+          path: ui-screenshots/
+          if-no-files-found: ignore

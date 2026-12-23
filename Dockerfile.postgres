@@ -1,0 +1,8 @@
+FROM postgres:17.12-bookworm
+COPY --chmod=0444 postgres/pg_hba.conf /etc/tasks/pg_hba.conf
+# Docker COPY may create its parent under a restrictive checkout umask.
+RUN chmod 0755 /etc/tasks
+COPY --chmod=0555 postgres/init.sh /docker-entrypoint-initdb.d/10-tasks.sh
+COPY --chmod=0555 postgres/entrypoint.sh postgres/health.sh /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+CMD ["postgres","-c","hba_file=/etc/tasks/pg_hba.conf","-c","password_encryption=scram-sha-256","-c","listen_addresses=*"]

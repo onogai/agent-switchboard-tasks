@@ -1,0 +1,203 @@
+services:
+  tasksdb:
+    build:
+      context: .
+      dockerfile: Dockerfile.postgres
+    user: "${HOST_UID:?}:${HOST_GID:?}"
+    labels:
+      com.switchboard.addon.state: "${SWITCHBOARD_ADDON_STATE_DIR:?}"
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_HOST_AUTH_METHOD: trust
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/postgres"
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/secrets/pgpassword"
+        target: /run/secrets/pgpassword
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [private]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,noexec,size=64m
+      - "/run/postgresql:rw,nosuid,noexec,uid=${HOST_UID:?},gid=${HOST_GID:?},mode=3775"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health.sh"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+  tasks:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    user: "${HOST_UID:?}:${HOST_GID:?}"
+    labels:
+      com.switchboard.addon.state: "${SWITCHBOARD_ADDON_STATE_DIR:?}"
+    restart: unless-stopped
+    environment:
+      HOME: /tmp
+      PGHOST: tasksdb
+      PGPORT: "5432"
+      PGDATABASE: tasks
+      PGUSER: tasks
+      PGPASSWORD_FILE: /run/secrets/pgpassword
+      MCP_TOKEN_FILE: /run/secrets/mcptoken
+      ADMIN_TOKEN_FILE: /run/secrets/admintoken
+      EXECUTOR_TOKEN_FILE: /run/secrets/multisteptoken
+      CORE_MCP_URL: "${CORE_MCP_URL:?}"
+      CORE_MCP_TOKEN_FILE: /run/secrets/coretoken
+    depends_on:
+      tasksdb:
+        condition: service_healthy
+    volumes:
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/runtime"
+        target: /runtime
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/secrets/pgpassword"
+        target: /run/secrets/pgpassword
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/secrets/admintoken"
+        target: /run/secrets/admintoken
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/secrets/mcptoken"
+        target: /run/secrets/mcptoken
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/secrets/multisteptoken"
+        target: /run/secrets/multisteptoken
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/secrets/coretoken"
+        target: /run/secrets/coretoken
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/stepartifacts"
+        target: /artifacts
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/stepcodexhome/sessions"
+        target: /codex-sessions
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/stepcodexhome/archived_sessions"
+        target: /codex-archived-sessions
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [addons, private]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8776/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+  tasksstepworker:
+    build:
+      context: .
+      dockerfile: Dockerfile.runner
+      target: runtime
+    init: true
+    user: "${HOST_UID:?}:${HOST_GID:?}"
+    labels:
+      com.switchboard.addon.state: "${SWITCHBOARD_ADDON_STATE_DIR:?}"
+    restart: unless-stopped
+    depends_on:
+      tasks:
+        condition: service_healthy
+    environment:
+      HOME: /tmp
+      ARTIFACTS_DIR: /artifacts
+      QUEUE_API_URL: "http://${SWITCHBOARD_ADDON_INSTANCE_NAME}:8776/executor"
+      CORE_MCP_URL: "${CORE_MCP_URL:?}"
+      EXECUTOR_TOKEN_FILE: /run/secrets/multisteptoken
+      CORE_MCP_TOKEN_FILE: /run/secrets/coretoken
+    volumes:
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/connections"
+        target: /connections
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/stepartifacts"
+        target: /artifacts
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/secrets/multisteptoken"
+        target: /run/secrets/multisteptoken
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/secrets/coretoken"
+        target: /run/secrets/coretoken
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [addons, private]
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - apparmor=codex-security-container
+      - seccomp=./sandbox/codex-security-seccomp.json
+    healthcheck:
+      test: ["CMD", "node", "-e", "const f=require('fs'); if(f.readFileSync('/proc/self/attr/current','utf8').trim()!=='codex-security-container (enforce)')process.exit(1); fetch(process.env.QUEUE_API_URL+'/health',{headers:{Authorization:'Bearer '+f.readFileSync(process.env.EXECUTOR_TOKEN_FILE,'utf8').trim()},signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}
+
+networks:
+  addons:
+    external: true
+    name: "${SWITCHBOARD_NETWORK:?}"
+  private:
+    labels:
+      com.switchboard.addon.state: "${SWITCHBOARD_ADDON_STATE_DIR:?}"

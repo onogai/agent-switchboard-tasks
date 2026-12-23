@@ -1,0 +1,182 @@
+// Browser verification of the shipped UI using only deterministic HTTP fixtures.
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {readFileSync,mkdirSync} from 'node:fs';
+import {chromium} from 'playwright';
+import cronstrue from 'cronstrue';
+
+const taskId='news-breaking-multi-step',jobId='ee6286f4-cf58-4447-8eed-858a7c2dcb51';
+const at='2026-12-11T14:30:26Z', job={task_id:taskId,job_id:jobId,state:'failed',created_on:at,started_on:at,completed_on:'2026-12-11T14:30:33Z',retry_count:0};
+const jobs=[job,{...job,task_id:'family-calendar-evening',job_id:'fb6cdceb-1df2-4247-a2cf-6b9196aa1f28',state:'completed'}];
+const tasks=[{task_id:taskId,cron:'18 */2 * * *',timezone:'Europe/Madrid',paused:false,next:at,last:job},{task_id:'family-calendar-evening',cron:'0 18 * * *',timezone:'Europe/Madrid',paused:false,next:at,last:jobs[1]},{task_id:'custom-schedule',cron:'0 8-22 * * 1-5',timezone:'Europe/Madrid',paused:true,next:null,last:null}];
+for(const task of tasks)task.schedule_description=task.task_id==='custom-schedule'?null:cronstrue.toString(task.cron,{use24HourTimeFormat:true,verbose:false});
+const m={total:10,samples:1,average:10,average_per_completed_job:10,completed_samples:1},metrics=Object.fromEntries(['input','cached','uncached','output','reasoning','duration_seconds'].map(k=>[k,m]));
+const total={runs:{completed:1,failed:1,cancelled:0},executed_runs:2,unstarted_cancelled:0,executions:1,no_runner_runs:0,jobs_with_telemetry:1,unknown_account_executions:0,metrics,cache_ratio:.4,quota:[{account:'a',window:'weekly',total:8.88,samples:1,eligible:1,average:.13,average_per_completed_job:.08,completed_samples:1}]};
+const usage={scope:{account:null,task:null},accounts:[{id:'a',label:'Codex fixture'}],gauges:[{account:'a',window:'5h',plan:'plus',used_percent:1,remaining_percent:99,status:'observed',reset_at:at,fetched_at:at},{account:'a',window:'weekly',used_percent:90,remaining_percent:10,status:'observed',reset_at:at,fetched_at:at},{account:'a',window:'weekly',used_percent:null,remaining_percent:null,status:'unavailable'}],total,coverage:{uncertain:false,start:at,last_drained:at,retention_days:180,ambiguous_rows:0,missing_job_facts:0,terminal_without_completion:0},series:[{start:at,...total,utilization:[]},{start:'2026-12-11T15:30:26Z',...total,utilization:[]}],tasks:[{task_id:taskId,...total}],task_count:1,next_offset:null,models:[],models_truncated:false};
+const economic={connection_id:'00000000-0000-4000-8000-000000000002',kind:'budget',id:'pool',label:'Fixture pool',unit:'QU',primary:true,scenario:'actual',daily_capacity:100,daily_percent:275,total:275,samples:1,eligible:1,average:275,average_per_completed_job:275,completed_samples:1,completed_eligible:1};
+const economicUsage={...usage,range:{bucket:'1d'},economic_connections:[{id:economic.connection_id,name:'Fixture connection'}],daily_economics:{date:'2026-12-11',executions:1,metrics:[economic]},total:{...total,economics:[economic]},series:usage.series.map((b,i)=>({...b,economics:[{...economic,total:i?0:275}],economic_stacks:[{key:JSON.stringify([economic.connection_id,'budget','pool','actual']),models:i?[]:[{model:'fixture-model',amount:275}]}]})),tasks:usage.tasks.map(t=>({...t,economics:[economic]}))};
+let configured=false;
+const files={'/':'index.html','/index.html':'index.html','/style.css':'style.css','/app.js':'app.js','/tasks.js':'tasks.js','/jobs.js':'jobs.js','/usage.js':'usage.js','/llm-config.js':'llm-config.js','/usage-helpers.js':'usage-helpers.js','/api.js':'api.js','/components.js':'components.js'},mime={'index.html':'text/html','style.css':'text/css','app.js':'text/javascript','tasks.js':'text/javascript','jobs.js':'text/javascript','usage.js':'text/javascript','llm-config.js':'text/javascript','usage-helpers.js':'text/javascript','api.js':'text/javascript','components.js':'text/javascript'};
+const writes=[];
+const server=createServer(async(req,res)=>{
+  const path=new URL(req.url,'http://fixture').pathname;
+  if(files[path]){res.writeHead(200,{'Content-Type':mime[files[path]]});res.end(readFileSync('ui/'+files[path]));return;}
+  let data;
+  if(path==='/admin/api/session')data={authenticated:true,csrf_token:'fixture'};
+  if(path==='/api/tasks')data={tasks,claim_block_reason:null};
+  if(path==='/api/jobs')data={jobs,counts:[{state:'completed',count:81},{state:'failed',count:5}],current:[],claim_block_reason:null,next_offset:null};
+  if(path==='/api/usage')data=configured?economicUsage:usage;
+  if(path==='/api/job')data={job:{...job,output:{error:'fixture error'}},executions:[],analytics:[]};
+  if(path==='/api/task')data={task:tasks[0],references:[],reference_validation:{diagnostics:[]}};
+  if(path==='/api/llm-profiles/list')data={profiles:[{id:'00000000-0000-4000-8000-000000000001',name:'Fixture profile',description:'Analysis',connection_id:'00000000-0000-4000-8000-000000000002',connection_name:'Fixture connection',connection_status:'connected',model:'fixture-model',reasoning_effort:'low',is_default:true,lifecycle:'active'}],next_offset:null};
+  if(path==='/api/llm-profiles/usage')data={usage:{'00000000-0000-4000-8000-000000000001':[taskId]}};
+  if(path==='/api/connections/list')data={connections:[{id:'00000000-0000-4000-8000-000000000002',name:'Fixture connection',runtime:'codex-cli',auth_type:'chatgpt-oauth',status:'connected',cost_model:'quota',privacy:'private-cloud',pricing:{budgets:{pool:{label:'Fixture pool',unit:'QU',capacity:700,period_hours:168,primary:true}},models:{'fixture-model':{budgets:{pool:{uncached_input:1,cached_input:2,output:3}}}}}}],next_offset:null};
+  if(path==='/api/task/action'){
+    let body='';for await(const chunk of req)body+=chunk;
+    writes.push(JSON.parse(body));data={job_id:jobId};
+  }
+  res.writeHead(data?200:404,{'Content-Type':'application/json'});res.end(JSON.stringify(data??{error:'Unknown fixture path '+path}));
+});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+const browser=await chromium.launch({headless:true});
+mkdirSync('ui-screenshots',{recursive:true});
+try{
+  for(const mode of ['light','dark']){
+    const page=await browser.newPage({viewport:{width:1920,height:900},colorScheme:mode,locale:'en-GB',timezoneId:'Europe/Madrid'});
+    const errors=[];page.on('pageerror',err=>errors.push(err.message));
+    const tab=name=>page.locator('.page-header nav').getByRole('button',{name,exact:true});
+    await page.goto('http://127.0.0.1:'+server.address().port);
+    await page.getByRole('button',{name:taskId,exact:true}).waitFor();
+    const schedule=page.locator('tbody tr').filter({hasText:taskId}).locator('td').nth(1);
+    assert.equal(await schedule.locator('span[title]').textContent(),tasks[0].schedule_description.replace(/,\s+/g,','));
+    assert.equal(await schedule.locator('br').count(),(tasks[0].schedule_description.match(/,\s+/g)||[]).length);
+    assert.equal(await schedule.locator('.secondary').count(),0);
+    assert.equal(await schedule.locator('span[title]').getAttribute('title'),tasks[0].cron+' · '+tasks[0].timezone);
+    assert.ok(await page.locator('tbody tr').filter({hasText:taskId}).locator('td').nth(2).locator('span[title]').count());
+    assert.equal(await page.getByText('0 8-22 * * 1-5',{exact:true}).count(),1);
+    const menu=page.getByLabel('More actions: '+taskId);
+    assert.equal(await page.getByRole('button',{name:'Delete',exact:true}).count(),0);
+    await menu.click();await page.getByRole('button',{name:'Delete',exact:true}).waitFor();
+    await menu.press('Escape');
+    assert.equal(await page.getByRole('button',{name:'Delete',exact:true}).count(),0);
+    await page.getByRole('button',{name:taskId,exact:true}).click();
+    await page.getByRole('heading',{name:'Task details'}).waitFor();
+    await page.getByRole('button',{name:'Close',exact:true}).click();
+    // Keep the complete raw UUID in the dialog while displaying only a short link.
+    await tab('LLM Config').click();await page.locator('#content table').first().getByText('Fixture profile',{exact:true}).waitFor();
+    await page.locator('#content table').nth(1).getByText('Fixture connection',{exact:true}).waitFor();
+    assert.equal(await page.locator('#content table').count(),2);
+    const profileTable=page.locator('#content table').first();
+    assert.deepEqual(await profileTable.locator('thead th').allTextContents(),['Profile','Connection','Model / effort','Privacy','Cost','Output','Usage','Tasks','Actions']);
+    const profileRow=profileTable.locator('tbody tr').filter({hasText:'Fixture profile'});
+    assert.equal(await profileRow.locator('td').nth(3).getByRole('img',{name:'Private cloud',exact:true}).count(),1);
+    assert.equal(await profileRow.locator('td').nth(4).getByRole('img',{name:'Quota',exact:true}).count(),1);
+    assert.equal((await profileRow.locator('td').nth(6).textContent()).trim(),'');
+    assert.equal(await page.locator('#content').getByRole('img',{name:'Quota',exact:true}).count(),2);
+    assert.equal(await page.locator('#content').getByRole('img',{name:'Private cloud',exact:true}).count(),2);
+    await page.getByRole('button',{name:'Tasks using Fixture profile (1)',exact:true}).click();
+    await page.locator('dialog').getByRole('button',{name:taskId,exact:true}).click();
+    await page.getByRole('heading',{name:'Task details'}).waitFor();
+    await page.getByRole('button',{name:'Close',exact:true}).click();
+    await page.getByRole('button',{name:'Profiles using Fixture connection (1)',exact:true}).click();
+    await page.locator('dialog').getByRole('button',{name:'Fixture profile',exact:true}).click();
+    await page.getByRole('heading',{name:'Profile settings'}).waitFor();
+    await page.getByRole('button',{name:'Close',exact:true}).click();
+    await page.locator('#content table').first().getByRole('button',{name:'Fixture connection',exact:true}).click();
+    await page.getByRole('heading',{name:'Connection settings'}).waitFor();
+    assert.equal(await page.getByLabel('Cost model',{exact:true}).inputValue(),'quota');
+    assert.equal(await page.getByLabel('Privacy',{exact:true}).inputValue(),'private-cloud');
+    await page.locator('dialog').getByText('100 QU',{exact:true}).waitFor();
+    await page.locator('dialog').getByText('fixture-model',{exact:true}).waitFor();
+    assert.equal(await page.getByLabel('Pricing JSON',{exact:true}).isVisible(),false);
+    await page.getByText('Edit pricing JSON',{exact:true}).click();
+    assert.equal(JSON.parse(await page.getByLabel('Pricing JSON',{exact:true}).inputValue()).budgets.pool.capacity,700);
+    await page.getByText('Edit pricing JSON',{exact:true}).click();
+    await page.getByRole('button',{name:'Close',exact:true}).click();
+    await page.locator('#content table').nth(1).getByLabel('More actions').click();
+    assert.ok(await page.locator('#content table').nth(1).getByRole('button',{name:'Delete',exact:true}).isDisabled());
+    await tab('Jobs').click();await page.getByText('Current queue · all tasks',{exact:true}).waitFor();
+    assert.equal(await page.locator('.job-summaries .stat-inline').count(),6);
+    assert.equal(await page.locator('.job-summaries .stat').count(),0);
+    const link=page.getByRole('button',{name:'Job '+jobId,exact:true});
+    assert.equal(await link.textContent(),'ee6286f4…');
+    await link.click();await page.getByText(jobId+' · Failed',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Close',exact:true}).click();
+    await tab('Usage').click();await page.getByText('No pricing configured.',{exact:false}).first().waitFor();
+    await page.getByRole('button',{name:'Provider quotas',exact:true}).click();await page.getByText('99% remaining',{exact:true}).waitFor();
+    assert.equal(await page.getByRole('progressbar',{name:'5h quota remaining: 99%'}).evaluate(el=>el.value),99);
+    assert.equal(await page.getByRole('progressbar',{name:'weekly quota remaining: 10%'}).evaluate(el=>el.value),10);
+    assert.equal(await page.locator('.usage-gauges progress').count(),2);
+    assert.equal(await page.getByText('Unknown',{exact:true}).count(),1);
+    for(const width of [1920,1280,390]){
+      await page.setViewportSize({width,height:900});
+      for(const name of ['Tasks','Jobs','Usage','LLM Config']){
+        await tab(name).click();
+        await page.locator('#content table').first().waitFor();
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),name+' overflow at '+width);
+        const bounds=await page.locator('#content').boundingBox();
+        if(width===1920)assert.ok(bounds.width<=1441&&Math.abs(bounds.x-(width-bounds.x-bounds.width))<=2,'Manager content width must be centered');
+        await page.screenshot({path:'ui-screenshots/'+name.toLowerCase()+'-'+mode+'-'+width+'.png',fullPage:true,animations:'disabled'});
+        if(name==='Usage'){
+          await page.getByRole('button',{name:'Tokens',exact:true}).click();
+          await page.getByText('Input tokens',{exact:true}).first().waitFor();
+          await page.screenshot({path:'ui-screenshots/tokens-'+mode+'-'+width+'.png',fullPage:true,animations:'disabled'});
+          await page.getByRole('button',{name:'By Task',exact:true}).click();
+          await page.getByRole('button',{name:taskId,exact:true}).waitFor();
+          await page.screenshot({path:'ui-screenshots/by-task-'+mode+'-'+width+'.png',fullPage:true,animations:'disabled'});
+          await page.getByRole('button',{name:'Provider quotas',exact:true}).click();
+        }
+      }
+    }
+    configured=true;
+    await tab('Tasks').click();await page.getByRole('button',{name:taskId,exact:true}).waitFor();
+    await tab('Usage').click();await page.getByRole('button',{name:'Economics',exact:true}).click();
+    await page.getByText('275 QU · 275%',{exact:true}).waitFor();
+    assert.equal(await page.getByRole('progressbar',{name:'275% of daily budget'}).evaluate(el=>el.value),100);
+    await page.getByRole('img',{name:'Economic consumption by model'}).waitFor();
+    await page.screenshot({path:'ui-screenshots/economics-configured-'+mode+'.png',fullPage:true,animations:'disabled'});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    await page.setViewportSize({width:1280,height:900});
+    assert.equal(await page.getByText('100% daily budget',{exact:true}).count(),1);
+    await page.setViewportSize({width:390,height:844});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    economicUsage.series[0].economics[0].total=10;
+    economicUsage.series[0].economic_stacks[0].models[0].amount=10;
+    await tab('Tasks').click();await page.getByRole('button',{name:taskId,exact:true}).waitFor();
+    await tab('Usage').click();await page.getByText('Daily budget: 100 QU (above chart scale).',{exact:true}).waitFor();
+    assert.equal(await page.getByText('100% daily budget',{exact:true}).count(),0);
+    economicUsage.series[0].economics[0].total=275;
+    economicUsage.series[0].economic_stacks[0].models[0].amount=275;
+    const alternative={...economic,scenario:'hypothetical',average_per_completed_job:42};
+    economicUsage.total.economics.push(alternative);
+    for(const t of economicUsage.tasks)t.economics.push(alternative);
+    await page.getByRole('button',{name:'By Task',exact:true}).click();
+    await page.getByRole('columnheader',{name:'Fixture pool',exact:true}).waitFor();
+    assert.equal(await page.getByRole('combobox',{name:'Economic metric',exact:true}).locator('option').count(),2);
+    economicUsage.task_comparisons=[{source:economic,target:{...economic,connection_id:'alternative',label:'Alternative pool'},jobs:1,source_total:275,target_total:42}];
+    await page.getByRole('button',{name:'Task economics · '+taskId,exact:true}).click();
+    await page.getByRole('columnheader',{name:'Matched Jobs',exact:true}).waitFor();
+    await page.getByText('42 QU',{exact:true}).waitFor();
+    await page.keyboard.press('Escape');
+    economicUsage.task_comparisons=[];
+    await page.getByRole('combobox',{name:'Economic metric',exact:true}).selectOption('');
+    await page.getByRole('combobox',{name:'Metric',exact:true}).waitFor();
+    economicUsage.profiles=[{profile_id:null,profile_name:'Fixture profile',model:'fixture-model',reasoning_effort:'low',executions:1,metrics:total.metrics,cache_ratio:0.25,economics:[economic,alternative]}];
+    await tab('Tasks').click();await page.getByRole('button',{name:taskId,exact:true}).waitFor();
+    await tab('Usage').click();await page.getByRole('button',{name:'By Profile',exact:true}).click();
+    await page.getByRole('heading',{name:'Profile economics',exact:true}).waitFor();
+    await page.getByRole('columnheader',{name:'Daily budget equivalent',exact:true}).waitFor();
+    assert.equal(await page.getByRole('cell',{name:'hypothetical',exact:true}).count(),0);
+    await page.getByRole('button',{name:'Economics',exact:true}).click();
+    assert.equal(await page.getByText('Hypothetical equivalents',{exact:true}).count(),0);
+    assert.equal(await page.getByRole('combobox',{name:'Economic metric',exact:true}).locator('option').count(),1);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    economicUsage.total.economics.pop();
+    for(const t of economicUsage.tasks)t.economics.pop();
+    configured=false;
+    assert.deepEqual(errors,[]);
+    await page.close();
+  }
+  assert.deepEqual(writes,[],'Visual tests must not mutate Tasks');
+  console.log('PASS: Tasks, Jobs, Usage desktop/mobile Light/Dark and preserved details, cron, menu, quota semantics');
+}finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

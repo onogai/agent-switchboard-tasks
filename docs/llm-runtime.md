@@ -1,0 +1,15 @@
+# LLM runtime
+
+Connections own independent persistent homes and authentication. Supported types are Codex subscription OAuth and external API endpoints. Configure credentials through Manager or the isolated maintenance procedure in [operations](operations.md). Profiles select a Connection, model, reasoning effort and native or prompt-based structured output. Cost and privacy labels are informational.
+
+Selection precedence: explicit step profile, captured Job profile, current active global default. New assignments cannot target archived profiles; existing captured references can still resolve. The default must be active. Deleting a non-default profile requires confirmation of affected tasks; execution history is retained and affected steps may fail until reassigned. Connections with linked profiles cannot be deleted. No automatic migration of authentication or provider settings occurs.
+
+## Lean and native compatibility
+
+Ordinary agent steps use a built-in Lean profile via process-local Codex CLI overrides. It replaces generic model instructions with a short packaged instruction, suppresses project/skill/permission/app/collaboration context and disables shell, web search, image, multi-agent and interactive built-ins. Task instructions, inputs, native JSON Schema, independent validation, model/effort selection, temporal environment context, sandbox, approvals, and existing login remain unchanged. The step's existing `metadata.json` records `runtime_variant` (lean, native-app-compatibility, or null if not selected).
+
+**Supported retained home:** the effective Codex configuration must have no other enabled MCP servers, including inherited or plugin-provided servers. `enabled_tools` governs managed Switchboard and the supported Native Apps, not independent MCP servers. Inspect the retained home inside the worker using `codex mcp list --json` and `codex mcp get SERVER --json`; inspect effective configuration/layers and enabled plugins too (do not publish credentials or raw configuration). Manually set `enabled = false` under each additional `[mcp_servers.SERVER]` in its owning configuration, or disable the originating plugin/server in its own configuration. Recheck effective exposure in disposable acceptance before rollout. Keep disabled entries and account/provider settings; do not reset authentication or edit auth.json. The Runner neither enumerates nor rewrites unrelated servers at invocation time. Unsupported homes fail deployment acceptance even if an extra tool is never called.
+
+In a supported home, ordinary tool-free steps must expose no callable tools; ordinary managed MCP steps must expose exactly requested tools plus only the CLI's unavoidable `list_mcp_resources`, `list_mcp_resource_templates` and `read_mcp_resource` helpers where applicable. Explicitly enabled native Calendar read-only tools use the existing runtime and policy preflight, including mixed Calendar/Switchboard steps. That compatibility path is outside the initial token reduction claim. No new settings or fallback are introduced.
+
+

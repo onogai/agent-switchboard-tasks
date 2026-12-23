@@ -1,0 +1,27 @@
+{
+  "name": "switchboard-tasks",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "rm -rf dist && tsc && cp tests/mcp-catalog.json dist/tests/mcp-catalog.json",
+    "test": "node --test dist/tests/*.test.js",
+    "verify": "npm run check && npm run build && npm test && for file in ui/*.js; do node --check \"$file\" || exit 1; done"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.26.0",
+    "@openworkflowspec/sdk": "1.0.3-alpha8",
+    "ajv": "8.20.0",
+    "cronstrue": "3.70.0",
+    "express": "5.1.0",
+    "jq-wasm": "3.0.0-jq-1.8.2",
+    "pg-boss": "12.40.0",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.3",
+    "@types/node": "22.15.30",
+    "typescript": "5.8.3"
+  }
+}

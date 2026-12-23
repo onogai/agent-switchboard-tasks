@@ -1,0 +1,13 @@
+node_modules/
+.env
+state/
+coverage/
+test-state/
+codexhome/
+artifacts/
+**/auth.json
+**/.credentials.json
+
+dist/
+
+runtime-dist/

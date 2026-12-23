@@ -1,0 +1,14 @@
+default_permissions = "tasks-agent"
+
+[allowed_permission_profiles]
+tasks-agent = true
+
+[permissions.filesystem]
+deny_read = ["/run/secrets"]
+
+[permissions.tasks-agent.filesystem]
+":minimal" = "read"
+"/tmp" = "read"
+
+[permissions.tasks-agent.network]
+enabled = false
