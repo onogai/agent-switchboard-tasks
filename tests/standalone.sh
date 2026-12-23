@@ -78,7 +78,7 @@ echo 'PASS non-root runtime source readability'
 # Inspect the actual default production stages, not merely test images.
 for dockerfile in Dockerfile Dockerfile.runner; do
   prod="$COMPOSE_PROJECT_NAME-prod-$([[ "$dockerfile" == Dockerfile ]] && echo queue || echo runner)"
-  docker build --target runtime -f "$dockerfile" -t "$prod" .
+  docker build --target runtime -f "docker/$dockerfile" -t "$prod" .
   docker run --rm --user "$HOST_UID:$HOST_GID" --entrypoint sh "$prod" -ec 'test ! -e /app/tests; test ! -e /app/smoke.js; test ! -e /app/fake-multi-step-codex; test ! -d /app/node_modules/typescript; test ! -d /app/node_modules/@types/node; test -z "$(find /app -maxdepth 1 -name "*.ts" -print -quit)"; for f in /app/*.js; do node --check "$f"; done'
   if [[ "$dockerfile" == Dockerfile.runner ]]; then
     # Exercise the pinned real Codex configuration resolver, without account
