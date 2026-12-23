@@ -13,6 +13,6 @@ Core's existing `_task_id` correlation contract and jq `$job_id` binding remain 
 
 ## Source layout
 
-See [AGENTS.md](../AGENTS.md). Production packaging computes separate local dependency closures from the emitted JavaScript entrypoints. API and Executor images do not ship each other's exclusive modules or development dependencies. Keep the four root entrypoints stable.
+See [AGENTS.md](../AGENTS.md). Production packaging computes separate local dependency closures from the emitted JavaScript entrypoints. API and Executor images do not ship each other's exclusive modules or development dependencies. Keep the four runtime root entrypoints stable.
 
 The Manager UI uses native ES modules and same-origin requests. CSRF, stale-response guards and authenticated proxy routing are part of the operator contract. Job polling is limited to the Jobs view.

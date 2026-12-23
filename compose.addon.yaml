@@ -2,7 +2,7 @@ services:
   tasksdb:
     build:
       context: .
-      dockerfile: Dockerfile.postgres
+      dockerfile: docker/Dockerfile.postgres
     user: "${HOST_UID:?}:${HOST_GID:?}"
     labels:
       com.switchboard.addon.state: "${SWITCHBOARD_ADDON_STATE_DIR:?}"
@@ -43,7 +43,7 @@ services:
   tasks:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: docker/Dockerfile
       target: runtime
     user: "${HOST_UID:?}:${HOST_GID:?}"
     labels:
@@ -135,7 +135,7 @@ services:
   tasksstepworker:
     build:
       context: .
-      dockerfile: Dockerfile.runner
+      dockerfile: docker/Dockerfile.runner
       target: runtime
     init: true
     user: "${HOST_UID:?}:${HOST_GID:?}"

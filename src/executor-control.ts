@@ -1,4 +1,4 @@
-import {claimPauseFile,claimBlockReason,resumeClaims,pauseClaims} from './src/tasks/claim-gate.js';
+import {claimPauseFile,claimBlockReason,resumeClaims,pauseClaims} from './tasks/claim-gate.js';
 const action=process.argv[2];
 if(action==='resume')resumeClaims(claimPauseFile);
 else if(action==='pause')pauseClaims(claimPauseFile);

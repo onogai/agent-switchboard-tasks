@@ -1,13 +1,13 @@
-import {startAuthWorker} from './src/connections/connection-auth-worker.js';
-import {startProviderUsageCollector} from './src/usage/provider-usage-collector.js';
+import {startAuthWorker} from './connections/connection-auth-worker.js';
+import {startProviderUsageCollector} from './usage/provider-usage-collector.js';
 import {readFileSync} from 'node:fs';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {requiredEnv,parseQueueResponse,type ClaimedJob,type Payload} from './src/common/contracts.js';
-import {executeDefinition,createUnattendedMcpClient} from './src/execution/execution.js';
-import {DefinitionError,StepError} from './src/tasks/definition.js';
-import {runAgentStep} from './src/execution/codex-runner.js';
-import {acquireConnectionLock,connectionHome} from './src/connections/connection-home.js';
-import {resolveProfile,listConnections} from './src/connections/connection-api.js';
+import {requiredEnv,parseQueueResponse,type ClaimedJob,type Payload} from './common/contracts.js';
+import {executeDefinition,createUnattendedMcpClient} from './execution/execution.js';
+import {DefinitionError,StepError} from './tasks/definition.js';
+import {runAgentStep} from './execution/codex-runner.js';
+import {acquireConnectionLock,connectionHome} from './connections/connection-home.js';
+import {resolveProfile,listConnections} from './connections/connection-api.js';
 
 process.umask(0o077);
 
