@@ -2,7 +2,6 @@ FROM node:22.16.0-bookworm-slim AS build
 WORKDIR /src
 COPY --chmod=0644 package.json package-lock.json tsconfig.json ./
 RUN npm ci --include=dev --no-audit --no-fund
-COPY --chmod=0644 *.ts ./
 COPY src/ ./src/
 COPY --chmod=0644 tests/*.ts tests/mcp-catalog.json ./tests/
 COPY --chmod=0644 scripts/package-runtime.mjs ./scripts/
