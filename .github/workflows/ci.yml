@@ -33,7 +33,7 @@ jobs:
           grep -q '^# skipped 0$' /tmp/tasks-unit.log
           bash -n tests/standalone.sh && bash -n tests/run-vm-suite.sh
           for file in ui/*.js; do node --check "$file"; done
-          bash -n prepare_host.sh && bash -n postgres/init.sh && bash -n postgres/entrypoint.sh && bash -n postgres/health.sh
+          bash -n prepare_host.sh && bash -n docker/postgres/init.sh && bash -n docker/postgres/entrypoint.sh && bash -n docker/postgres/health.sh
           python3 -B -m unittest discover -s tests -p 'test_deployment.py' -v
       - name: Pinned Codex Lean wire capture (disposable local provider)
         run: |
@@ -102,8 +102,8 @@ jobs:
       - name: Build and inspect production runtime images
         run: |
           set -euo pipefail
-          docker build --target runtime -t tasks-api-ci .
-          docker build --target runtime -f Dockerfile.runner -t tasks-executor-ci .
+          docker build --target runtime -f docker/Dockerfile -t tasks-api-ci .
+          docker build --target runtime -f docker/Dockerfile.runner -t tasks-executor-ci .
           docker run --rm --entrypoint sh tasks-api-ci -ec 'test "$(id -u)" = 10001; test -f server.js; test -f executor-control.js; test ! -e executor.js; test ! -e src/connections/connection-auth.js; test ! -e tests; test ! -e node_modules/typescript; node --check server.js'
           docker run --rm --entrypoint sh tasks-executor-ci -ec 'test "$(id -u)" = 10001; test -f executor.js; test -f connection-maintenance.js; test -f src/execution/reference-compaction.js; test ! -e server.js; test ! -e src/api/operator-api.js; test ! -e tests; test ! -e node_modules/typescript; node --check executor.js'
   lockfile:
