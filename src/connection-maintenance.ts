@@ -1,7 +1,7 @@
 import {spawnSync} from 'node:child_process';
-import {acquireConnectionLock,connectionHome,connectionEnvironment,managedCodexOverrides,assertManagedHomeConfig} from './src/connections/connection-home.js';
-import {getConnection,reportConnectionStatus,type ConnectionStatus} from './src/connections/connection-api.js';
-import {StepError} from './src/tasks/definition.js';
+import {acquireConnectionLock,connectionHome,connectionEnvironment,managedCodexOverrides,assertManagedHomeConfig} from './connections/connection-home.js';
+import {getConnection,reportConnectionStatus,type ConnectionStatus} from './connections/connection-api.js';
+import {StepError} from './tasks/definition.js';
 
 process.umask(0o077);
 const [id,action,...extra]=process.argv.slice(2);
