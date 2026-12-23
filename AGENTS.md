@@ -1,7 +1,7 @@
 # Tasks addon — contributor guide
 
 ## Layout
-- Root TypeScript entrypoints: server, executor, executor-control, connection-maintenance.
+- TypeScript entrypoints under src/: server, executor, executor-control, connection-maintenance.
 - Internal backend modules: src/api, src/tasks, src/execution, src/connections, src/usage, src/common.
 - Browser UI: native ES modules under ui/; app.js coordinates views.
 - Tests: tests/; production packaging: scripts/package-runtime.mjs.
