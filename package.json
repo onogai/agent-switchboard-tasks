@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "rm -rf dist && tsc && cp tests/mcp-catalog.json dist/tests/mcp-catalog.json",
+    "build": "rm -rf dist && tsc && node scripts/emit-entrypoints.mjs && cp tests/mcp-catalog.json dist/tests/mcp-catalog.json",
     "test": "node --test dist/tests/*.test.js",
     "verify": "npm run check && npm run build && npm test && for file in ui/*.js; do node --check \"$file\" || exit 1; done"
   },
